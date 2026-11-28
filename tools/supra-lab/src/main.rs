@@ -3,6 +3,11 @@ use std::{env, fs, io, path::PathBuf};
 fn main() -> io::Result<()> {
     let mut args=env::args_os().skip(1);
     let first=args.next().unwrap_or_else(|| "evidence".into());
+    if first=="--server-ingress" {
+        let helper=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing helper"))?);
+        let dir=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
+        return supra_lab::server_ingress::run(&helper,&dir);
+    }
     if first=="--nested-output" {
         let helper=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing helper"))?);
         let dir=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
