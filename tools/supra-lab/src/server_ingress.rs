@@ -3,6 +3,7 @@
 use std::{io::{self,BufRead,BufReader,Write},path::Path,process::{Command,Stdio}};
 use supra_window::{Size,buffers::Completion,cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
+mod optics;
 
 const W:u32=160;
 const H:u32=96;
@@ -17,6 +18,7 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
     let client=ingress.connect().unwrap();
     let window=ingress.create_toplevel(client,1).unwrap();
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
+    let mut optical=optics::Integrated::from_environment(&mut ingress,dir)?;
     let mut phase=0;
     let mut frames=0;
     let mut buffers=Vec::new();
@@ -53,7 +55,14 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
                 for p in presenter.pixels(&frame.token).unwrap() { ppm.extend_from_slice(&p[..3]); }
                 frames+=1;
                 std::fs::write(dir.join(format!("received-{frames}.ppm")),ppm)?;
-                assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(window,vec![callback])]);
+                if let Some(optical)=&mut optical {
+                    // Raw import is checked independently but only the real
+                    // optical output boundary may consume the client callback.
+                    presenter.discard(&frame.token).unwrap();
+                    optical.frame(&mut ingress,window,callback,frames,dir)?;
+                } else {
+                    assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(window,vec![callback])]);
+                }
                 println!("SUPRA_SERVER_FRAME_{frames}_COMPLETE");
             }
             ["UNMAP"] if phase==2 && frames==2 => {
@@ -74,6 +83,7 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
         writer.flush()?;
     }
     if phase!=4 || frames!=2 { return Err(invalid()); }
+    if let Some(optical)=optical { optical.finish()?; }
     println!("SUPRA_SERVER_ROLE_RETIRED");
     Ok(())
 }

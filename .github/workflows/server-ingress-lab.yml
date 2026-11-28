@@ -9,6 +9,10 @@ permissions:
   contents: read
 jobs:
   ingress:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ingress, integrated]
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -19,12 +23,15 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libwayland-dev wayland-protocols
+      - name: Install private host readback tools
+        if: matrix.mode == 'integrated'
+        run: sudo apt-get install -y --no-install-recommends weston python3-pil
       - name: Real client to SupraWindow and CPU renderer
-        run: bash tools/server-ingress-lab/run.sh evidence-server
+        run: bash tools/server-ingress-lab/run.sh evidence-server ${{ matrix.mode }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: supra-server-ingress
+          name: supra-server-${{ matrix.mode }}
           path: evidence-server/
           retention-days: 7
           if-no-files-found: warn
