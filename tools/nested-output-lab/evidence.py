@@ -8,7 +8,7 @@ import sys
 EVENT = re.compile(r"\b([a-z_0-9]+)[#@](\d+)\.([a-z_0-9]+)\((.*)\)")
 
 
-def verify(trace, renderer):
+def verify_trace(trace):
     # IDs are reusable across object lifetimes. Track live callback purpose,
     # not membership in a historical set; delete_id can precede done in a
     # libwayland debug trace, so consume on the typed event itself.
@@ -104,6 +104,10 @@ def verify(trace, renderer):
         any(v != "destroyed" for v in buffers.values()) or callbacks or
         len(surfaces) != 1 or next(iter(surfaces.values()))["commits"] != 4):
         raise ValueError(f"Incomplete host lifecycle: frames={frames}, releases={releases}, buffers={buffers}, callbacks={callbacks}")
+
+
+def verify(trace, renderer):
+    verify_trace(trace)
     if renderer.splitlines() != ["SUPRA_NESTED_FRAME_1_COMPLETE", "SUPRA_NESTED_FRAME_2_COMPLETE", "SUPRA_NESTED_BUFFERS_RELEASED"]:
         raise ValueError("Invalid renderer completion sequence")
 

@@ -39,11 +39,8 @@ def run(client,out):
 
 def verify(out):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"nested-output-lab"))
-    from evidence import verify as verify_trace
-    # Trace analyzer checks actual object lifecycle. Its separate renderer
-    # log contract is not reused as evidence for this server experiment.
-    verify_trace((out/"client.trace").read_text(errors="replace"),
-                 "SUPRA_NESTED_FRAME_1_COMPLETE\nSUPRA_NESTED_FRAME_2_COMPLETE\nSUPRA_NESTED_BUFFERS_RELEASED\n")
+    from evidence import verify_trace
+    verify_trace((out/"client.trace").read_text(errors="replace"))
     if (out/"server-renderer.log").read_text().splitlines()!=[
         "SUPRA_SERVER_FRAME_1_COMPLETE","SUPRA_SERVER_FRAME_2_COMPLETE","SUPRA_SERVER_ROLE_RETIRED"]:
         raise ValueError("Incomplete Rust server boundary")
