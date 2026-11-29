@@ -4,6 +4,7 @@ use std::{collections::BTreeMap,io::{self,BufRead,BufReader,Write},path::Path,pr
 use supra_window::{Size,buffers::Completion,cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 mod optics;
+mod multi;
 
 const W:u32=160;
 const H:u32=96;
@@ -106,7 +107,11 @@ pub fn run(helper:&Path,dir:&Path)->io::Result<()> {
     let mut child=Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut writer=child.stdin.take().expect("piped stdin");
     let mut reader=BufReader::new(child.stdout.take().expect("piped stdout"));
-    let result=events(&mut reader,&mut writer,dir);
+    let result=if std::env::var_os("SUPRA_SERVER_MULTI").is_some() {
+        multi::events(&mut reader,&mut writer,dir)
+    } else {
+        events(&mut reader,&mut writer,dir)
+    };
     drop(writer);
     if result.is_err() { let _=child.kill(); }
     let status=child.wait()?;

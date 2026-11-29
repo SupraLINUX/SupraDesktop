@@ -7,15 +7,16 @@ chmod 0700 "$runtime"
 server=
 weston_pid=
 mode=${2:-ingress}
-case "$mode" in ingress|integrated|lifecycle) ;; *) exit 1 ;; esac
+case "$mode" in ingress|integrated|lifecycle|multi) ;; *) exit 1 ;; esac
 cleanup() {
     if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
     if [[ -n "$weston_pid" ]]; then kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true; fi
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
-unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE
+unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI
 if [[ "$mode" = lifecycle ]]; then export SUPRA_SERVER_LIFECYCLE=1; fi
+if [[ "$mode" = multi ]]; then export SUPRA_SERVER_MULTI=1; fi
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=supra-ingress
 protocol="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$protocol" "$runtime/xdg-shell-client-protocol.h"
@@ -49,10 +50,12 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 test -S "$runtime/$WAYLAND_DISPLAY"
-timeout --kill-after=3 60 python3 tools/server-ingress-lab/harness.py client "$runtime/client" "$out"
+harness=tools/server-ingress-lab/harness.py
+if [[ "$mode" = multi ]]; then harness=tools/server-ingress-lab/multi_harness.py; fi
+timeout --kill-after=3 60 python3 "$harness" client "$runtime/client" "$out"
 wait "$server"
 server=
-python3 tools/server-ingress-lab/harness.py verify "$out"
+python3 "$harness" verify "$out"
 if [[ "$mode" = integrated ]]; then
     kill -0 "$weston_pid"
     /usr/bin/python3 tools/server-ingress-lab/integrated_evidence.py "$out"
