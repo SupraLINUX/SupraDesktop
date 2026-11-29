@@ -71,18 +71,21 @@ static const struct wl_buffer_listener buffer_listener = {.release = released};
 static void pump(struct app *a) {
     check(!a->closed && wl_display_dispatch(a->display) >= 0, "Wayland disconnected or closed");
 }
-static void prepare(struct app *a, struct image *image) {
+static void fill(struct image *image) {
     uint8_t rgba[BYTES];
     check(fread(rgba, 1, sizeof rgba, stdin) == sizeof rgba, "Incomplete renderer frame");
-    int fd = memfd_create("supra-nested-output", MFD_CLOEXEC);
-    check(fd >= 0 && ftruncate(fd, BYTES) == 0, "Cannot allocate shared frame");
-    image->pixels = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    check(image->pixels != MAP_FAILED, "Cannot map frame");
     for (size_t n = 0; n < WIDTH * HEIGHT; ++n) {
         const uint8_t *p = &rgba[n*4];
         check(p[3] == 255, "Nonopaque composed output");
         image->pixels[n] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
     }
+}
+static void prepare(struct app *a, struct image *image) {
+    int fd = memfd_create("supra-nested-output", MFD_CLOEXEC);
+    check(fd >= 0 && ftruncate(fd, BYTES) == 0, "Cannot allocate shared frame");
+    image->pixels = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(image->pixels != MAP_FAILED, "Cannot map frame");
+    fill(image);
     struct wl_shm_pool *pool = wl_shm_create_pool(a->shm, fd, BYTES);
     close(fd);
     check(pool != NULL, "Cannot create pool");
@@ -94,6 +97,7 @@ static void prepare(struct app *a, struct image *image) {
 int main(void) {
     struct app a = {0};
     struct image images[2] = {0};
+    const bool remap = getenv("SUPRA_SERVER_LIFECYCLE") != NULL;
     a.display = wl_display_connect(NULL);
     check(a.display != NULL, "Cannot connect to private compositor");
     struct wl_registry *registry = wl_display_get_registry(a.display);
@@ -108,11 +112,18 @@ int main(void) {
     wl_surface_commit(surface);
     while (!a.configured) pump(&a);
     for (unsigned n = 0; n < 2; ++n) {
-        prepare(&a, &images[n]);
+        struct image *image = &images[remap ? 0 : n];
+        if (remap && n == 1) {
+            check(image->released, "Cannot reuse unreleased buffer");
+            image->released = false;
+            fill(image);
+        } else {
+            prepare(&a, image);
+        }
         a.frame = false;
         struct wl_callback *callback = wl_surface_frame(surface);
         wl_callback_add_listener(callback, &frame_listener, &a);
-        wl_surface_attach(surface, images[n].buffer, 0, 0);
+        wl_surface_attach(surface, image->buffer, 0, 0);
         wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT);
         wl_surface_commit(surface);
         while (!a.frame) pump(&a);
@@ -120,14 +131,22 @@ int main(void) {
         /* Hold the mapped frame until parent acknowledges; in the readback
          * job the independent host capture must finish before this byte. */
         check(fgetc(stdin) == 'A', "Missing renderer frame acknowledgment");
+        if (remap && n == 0) {
+            while (!image->released) pump(&a);
+            wl_surface_attach(surface, NULL, 0, 0);
+            wl_surface_commit(surface);
+            a.configured = false;
+            wl_surface_commit(surface);
+            while (!a.configured) pump(&a);
+        }
     }
     // Storage lifetime is independent of the drawing callback. Two distinct
     // allocations; retain both until the actual release events.
     wl_surface_attach(surface, NULL, 0, 0);
     wl_surface_commit(surface);
-    while (!images[0].released || !images[1].released) pump(&a);
+    while (!images[0].released || (!remap && !images[1].released)) pump(&a);
     puts("RELEASE 2"); fflush(stdout);
-    for (unsigned n = 0; n < 2; ++n) {
+    for (unsigned n = 0; n < (remap ? 1u : 2u); ++n) {
         wl_buffer_destroy(images[n].buffer);
         munmap(images[n].pixels, BYTES);
     }

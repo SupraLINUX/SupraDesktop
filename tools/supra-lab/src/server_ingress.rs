@@ -1,6 +1,6 @@
 //! Test-only server-side bridge. The C child owns real Wayland resources;
 //! this module owns the canonical role, retained content and frame scheduler.
-use std::{io::{self,BufRead,BufReader,Write},path::Path,process::{Command,Stdio}};
+use std::{collections::BTreeMap,io::{self,BufRead,BufReader,Write},path::Path,process::{Command,Stdio}};
 use supra_window::{Size,buffers::Completion,cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 mod optics;
@@ -19,9 +19,11 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
     let window=ingress.create_toplevel(client,1).unwrap();
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
     let mut optical=optics::Integrated::from_environment(&mut ingress,dir)?;
+    let remap=std::env::var_os("SUPRA_SERVER_LIFECYCLE").is_some();
+    let mut last_serial=None;
     let mut phase=0;
     let mut frames=0;
-    let mut buffers=Vec::new();
+    let mut buffers=BTreeMap::new();
     loop {
         let mut line=String::new();
         if reader.read_line(&mut line)?==0 { break; }
@@ -29,7 +31,10 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
         match args.as_slice() {
             ["INIT",serial] if phase==0 => {
                 ingress.commit(client,1,None).unwrap();
-                ingress.configure(window,number(serial)?,SIZE).unwrap();
+                let serial=number(serial)?;
+                assert_ne!(last_serial,Some(serial));
+                last_serial=Some(serial);
+                ingress.configure(window,serial,SIZE).unwrap();
                 phase=1;
             }
             ["ACK",serial] if phase==1 => {
@@ -39,8 +44,15 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
             ["MAP",buffer,callback] if phase==2 && frames<2 => {
                 let object=number(buffer)?;
                 let callback=u64::from(number(callback)?);
-                let id=ingress.register_buffer(client,object).unwrap();
-                buffers.push(object);
+                let id=if let Some(&id)=buffers.get(&object) {
+                    assert!(remap && frames==1);
+                    id
+                } else {
+                    assert!(!remap || frames==0);
+                    let id=ingress.register_buffer(client,object).unwrap();
+                    buffers.insert(object,id);
+                    id
+                };
                 let mut bytes=vec![0;BYTES];
                 reader.read_exact(&mut bytes)?;
                 ingress.attach(client,1,Some(id)).unwrap();
@@ -65,15 +77,16 @@ fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result
                 }
                 println!("SUPRA_SERVER_FRAME_{frames}_COMPLETE");
             }
-            ["UNMAP"] if phase==2 && frames==2 => {
+            ["UNMAP"] if phase==2 && (frames==2 || (remap && frames==1)) => {
                 ingress.attach(client,1,None).unwrap();
                 ingress.commit(client,1,None).unwrap();
                 assert!(ingress.coordinator().snapshot(window).is_none());
-                phase=3;
+                phase=if frames==1 { 0 } else { 3 };
+                if frames==1 { println!("SUPRA_SERVER_REMAP_REQUIRED"); }
             }
             ["DESTROY"] if phase==3 => {
                 assert!(ingress.destroy(client,1).unwrap().is_empty());
-                for object in buffers.drain(..) { ingress.destroy_buffer(client,object).unwrap(); }
+                for (object,_) in std::mem::take(&mut buffers) { ingress.destroy_buffer(client,object).unwrap(); }
                 assert!(ingress.disconnect(client).unwrap().windows.is_empty());
                 phase=4;
             }

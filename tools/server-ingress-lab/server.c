@@ -16,7 +16,7 @@ struct app {
     struct wl_display *display;
     struct wl_resource *surface,*xdg,*top,*attached,*callback;
     struct wl_listener disconnect, buffer_destroy;
-    bool has_attach, watching, configured, mapped;
+    bool has_attach, watching, configured, mapped, remap;
     unsigned frames;
 };
 static struct app app;
@@ -71,8 +71,8 @@ static void commit(struct wl_client *c,struct wl_resource *r) {
     struct wl_resource *b=app.attached;
     stop_watch();app.attached=NULL;
     if (!b) {
-        check(app.mapped&&!app.callback&&app.frames==2,"unexpected unmap");
-        command("UNMAP");app.mapped=false;return;
+        check(app.mapped&&!app.callback&&(app.frames==2||(app.remap&&app.frames==1)),"unexpected unmap");
+        command("UNMAP");app.mapped=false;app.configured=false;return;
     }
     check(app.callback&&app.frames<2,"unexpected buffer commit");
     struct wl_shm_buffer *shm=wl_shm_buffer_get(b);
@@ -147,6 +147,7 @@ static void bind_wm(struct wl_client *c,void *data,uint32_t version,uint32_t id)
     check(r!=NULL,"wm allocation");wl_resource_set_implementation(r,&wm_impl,&app,NULL);
 }
 int main(void) {
+    app.remap=getenv("SUPRA_SERVER_LIFECYCLE")!=NULL;
     app.display=wl_display_create();check(app.display!=NULL,"display");
     check(wl_display_init_shm(app.display)==0,"shm");
     check(wl_global_create(app.display,&wl_compositor_interface,1,NULL,bind_compositor)!=NULL,"compositor global");

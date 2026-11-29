@@ -40,9 +40,17 @@ def run(client,out):
 def verify(out):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"nested-output-lab"))
     from evidence import verify_trace
-    verify_trace((out/"client.trace").read_text(errors="replace"))
-    if (out/"server-renderer.log").read_text().splitlines()!=[
-        "SUPRA_SERVER_FRAME_1_COMPLETE","SUPRA_SERVER_FRAME_2_COMPLETE","SUPRA_SERVER_ROLE_RETIRED"]:
+    remap = "SUPRA_SERVER_LIFECYCLE" in os.environ
+    trace = (out/"client.trace").read_text(errors="replace")
+    if remap:
+        from lifecycle_evidence import verify_lifecycle
+        verify_lifecycle(trace)
+    else:
+        verify_trace(trace)
+    expected = ["SUPRA_SERVER_FRAME_1_COMPLETE","SUPRA_SERVER_FRAME_2_COMPLETE","SUPRA_SERVER_ROLE_RETIRED"]
+    if remap:
+        expected.insert(1,"SUPRA_SERVER_REMAP_REQUIRED")
+    if (out/"server-renderer.log").read_text().splitlines()!=expected:
         raise ValueError("Incomplete Rust server boundary")
     hashes=[]
     for n in (1,2):
@@ -55,6 +63,8 @@ def verify(out):
         "xdg_initial_commit_ack_verified":True,"cpu_frame_callbacks_verified":2,
         "exact_rgb_pixels":30720,"frame_sha256":hashes,"production_server_verified":False,
         "multi_client_verified":False,"gpu_verified":False}
+    if remap:
+        report.update({"real_remap_verified": True, "same_buffer_reused_after_release_verified": True})
     (out/"server-ingress-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
     print(json.dumps(report,sort_keys=True))
 
