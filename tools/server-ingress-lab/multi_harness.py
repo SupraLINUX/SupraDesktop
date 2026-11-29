@@ -126,6 +126,8 @@ def verify(out):
             "survivor_retained_pixels_verified":True,"survivor_later_frame_verified":True,
             "exact_rgb_pixels":46080,"frame_sha256":hashes,
             "production_server_verified":False,"hostile_client_isolation_verified":False,"gpu_verified":False}
+    from scene_evidence import verify as verify_scene
+    report.update(verify_scene(out))
     data=json.dumps(report,sort_keys=True)+"\n"
     (out/"multi-report.json").write_text(data)
     print(data,end="")

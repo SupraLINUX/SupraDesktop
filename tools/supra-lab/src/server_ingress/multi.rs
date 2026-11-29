@@ -6,6 +6,8 @@ use std::{collections::BTreeMap,io::{self,BufRead,Write},path::Path};
 use supra_window::{WindowId,clients::ClientId,buffers::{BufferId,Completion},cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 
+mod scene;
+
 struct Connection {
     client:ClientId,
     object:u32,
@@ -25,6 +27,7 @@ fn placement(window:WindowId)->Placement { Placement{window,x:0,y:0,callback_eli
 pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result<()> {
     let mut ingress=XdgIngress::new(4*BYTES);
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
+    let mut scene=scene::Scene::new(&ingress);
     let mut live=BTreeMap::<u32,Connection>::new();
     let mut created=0;
     let mut first_buffer=None;
@@ -63,6 +66,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 let frame=presenter.submit(ingress.coordinator(),&[placement(survivor.window)]).unwrap();
                 assert_eq!(ppm(presenter.pixels(&frame.token).unwrap()),std::fs::read(dir.join("client-2-frame-1.ppm"))?);
                 assert!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap().is_empty());
+                scene.capture(&mut ingress,None,survivor.window,false,None,"retired",dir)?;
                 println!("SUPRA_MULTI_DISCONNECT_1_SURVIVOR_EXACT");
             } else {
                 assert_eq!((a.frames,a.phase),(2,4));
@@ -71,6 +75,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
             }
             disconnected+=1;
         } else {
+            let lower=live.get(&1).map(|a|a.window);
             let a=live.get_mut(&id).ok_or_else(invalid)?;
             match (*event,rest) {
                 ("INIT",[serial]) if a.phase==0 => {
@@ -101,7 +106,21 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     let frame=presenter.submit(ingress.coordinator(),&[placement(a.window)]).unwrap();
                     a.frames+=1;
                     std::fs::write(dir.join(format!("client-{id}-frame-{}.ppm",a.frames)),ppm(presenter.pixels(&frame.token).unwrap()))?;
-                    assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(a.window,vec![callback])]);
+                    if id==2 {
+                        // Per-client fixture is independently captured, but
+                        // only the actual multi-window scene consumes callback.
+                        presenter.discard(&frame.token).unwrap();
+                        if a.frames==1 {
+                            assert!(lower.is_some());
+                            scene.capture(&mut ingress,lower,a.window,false,Some(callback),"stacked",dir)?;
+                            scene.capture(&mut ingress,lower,a.window,true,None,"reversed",dir)?;
+                        } else {
+                            assert!(lower.is_none());
+                            scene.capture(&mut ingress,None,a.window,false,Some(callback),"updated",dir)?;
+                        }
+                    } else {
+                        assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(a.window,vec![callback])]);
+                    }
                     println!("SUPRA_MULTI_FRAME_{id}_{}",a.frames);
                 }
                 ("UNMAP",[]) if id==2&&a.phase==2&&a.frames==2 => {
