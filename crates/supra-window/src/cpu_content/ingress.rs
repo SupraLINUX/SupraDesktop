@@ -32,6 +32,13 @@ impl XdgIngress {
         Self{core:CpuCoordinator::new(max_bytes),handshake:BTreeMap::new()}
     }
     pub fn coordinator(&self)->&CpuCoordinator { &self.core }
+    /// Trusted compositor input policy; not a Wayland request handler.
+    pub fn activate_at(&mut self,output:Size,origins:&[crate::input::Origin],point:crate::input::Point)
+        ->Result<Option<crate::input::Hit>,crate::input::Error> {
+        let hit=crate::input::hit_test(&self.core,output,origins,point)?;
+        if let Some(target)=hit { self.core.activate(target.window).map_err(crate::input::Error::Core)?; }
+        Ok(hit)
+    }
     pub fn connect(&mut self)->Result<ClientId,Error> { Ok(self.core.connect()?) }
     pub fn create_toplevel(&mut self,c:ClientId,object:u32)->Result<WindowId,Error> {
         let id=self.core.create(c,object)?;

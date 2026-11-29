@@ -127,6 +127,8 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     ingress.attach(a.client,a.object,None).unwrap();
                     ingress.commit(a.client,a.object,None).unwrap();
                     assert!(ingress.coordinator().snapshot(a.window).is_none());
+                    assert_eq!(supra_window::input::keyboard_target(ingress.coordinator()),None);
+                    std::fs::write(dir.join("input-unmapped.txt"),b"focus=none\n")?;
                     a.phase=3;
                 }
                 ("DESTROY",[]) if id==2&&a.phase==3 => {

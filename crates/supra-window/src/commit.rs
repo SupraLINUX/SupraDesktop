@@ -89,6 +89,12 @@ impl Coordinator {
     }
 
     pub fn window(&self, id: WindowId) -> Option<&Window> { self.wire.get(id) }
+    pub fn stacking(&self) -> &[WindowId] { self.wire.stacking() }
+    pub fn focus(&self) -> Option<WindowId> { self.wire.focus() }
+    /// Trusted compositor policy only; never called by untrusted wire dispatch.
+    pub(crate) fn activate(&mut self, id: WindowId) -> Result<(), Error> {
+        Ok(self.wire.activate(id)?)
+    }
     pub fn surface(&self, id: WindowId) -> Option<&Surface> { self.surfaces.get(&id) }
 
     pub fn attach(&mut self, client: ClientId, object: u32, buffer: Option<BufferId>) -> Result<(), Error> {

@@ -128,6 +128,8 @@ def verify(out):
             "production_server_verified":False,"hostile_client_isolation_verified":False,"gpu_verified":False}
     from scene_evidence import verify as verify_scene
     report.update(verify_scene(out))
+    from input_evidence import verify as verify_input
+    report.update(verify_input(out))
     data=json.dumps(report,sort_keys=True)+"\n"
     (out/"multi-report.json").write_text(data)
     print(data,end="")

@@ -5,6 +5,7 @@ pub mod buffers;
 pub mod clients;
 pub mod commit;
 pub mod cpu_content;
+pub mod input;
 mod frames;
 pub mod surface;
 pub mod wire;

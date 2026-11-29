@@ -157,6 +157,10 @@ impl CpuCoordinator {
         Arc::ptr_eq(&self.identity.0, &identity.0)
     }
     pub fn used_bytes(&self) -> usize { self.budget.used() }
+    pub fn stacking(&self) -> &[WindowId] { self.logical.stacking() }
+    pub fn focus(&self) -> Option<WindowId> { self.logical.focus() }
+    pub(crate) fn mapped_size(&self,id:WindowId)->Option<Size> { self.logical.window(id)?.committed() }
+    pub(crate) fn activate(&mut self,id:WindowId)->Result<(),Error> { Ok(self.logical.activate(id)?) }
     pub fn connect(&mut self) -> Result<ClientId, Error> { Ok(self.logical.connect()?) }
     pub fn create(&mut self, c: ClientId, object: u32) -> Result<WindowId, Error> {
         Ok(self.logical.create(c, object)?)
