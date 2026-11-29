@@ -96,8 +96,12 @@ static void prepare(struct app *a, struct image *image) {
 }
 int main(void) {
     struct app a = {0};
-    struct image images[2] = {0};
+    struct image images[4] = {0};
+    const char *count = getenv("SUPRA_HOST_FRAME_COUNT");
+    check(!count || !strcmp(count,"2") || !strcmp(count,"4"), "Invalid lab frame count");
+    const unsigned frames = count && !strcmp(count,"4") ? 4u : 2u;
     const bool remap = getenv("SUPRA_SERVER_LIFECYCLE") != NULL;
+    check(!remap || frames == 2, "Incompatible remap mode");
     a.display = wl_display_connect(NULL);
     check(a.display != NULL, "Cannot connect to private compositor");
     struct wl_registry *registry = wl_display_get_registry(a.display);
@@ -111,7 +115,7 @@ int main(void) {
     xdg_toplevel_set_title(top, "SupraDesktop optical output lab");
     wl_surface_commit(surface);
     while (!a.configured) pump(&a);
-    for (unsigned n = 0; n < 2; ++n) {
+    for (unsigned n = 0; n < frames; ++n) {
         struct image *image = &images[remap ? 0 : n];
         if (remap && n == 1) {
             check(image->released, "Cannot reuse unreleased buffer");
@@ -144,9 +148,11 @@ int main(void) {
     // allocations; retain both until the actual release events.
     wl_surface_attach(surface, NULL, 0, 0);
     wl_surface_commit(surface);
-    while (!images[0].released || (!remap && !images[1].released)) pump(&a);
-    puts("RELEASE 2"); fflush(stdout);
-    for (unsigned n = 0; n < (remap ? 1u : 2u); ++n) {
+    for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
+        while (!images[n].released) pump(&a);
+    }
+    printf("RELEASE %u\n",frames); fflush(stdout);
+    for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
         wl_buffer_destroy(images[n].buffer);
         munmap(images[n].pixels, BYTES);
     }

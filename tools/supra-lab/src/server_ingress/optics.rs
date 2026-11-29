@@ -1,6 +1,6 @@
 //! Integrated test-only optical output. Real client is the lower backdrop;
 //! a trusted transparent synthetic pane exercises the material over it.
-use std::{io::{self,BufRead,BufReader,Write},path::Path,process::{Child,ChildStdin,ChildStdout,Command,Stdio}};
+use std::{io,path::Path};
 use supra_geometry::Corner;
 use supra_glass::material::Material;
 use supra_render_cpu::{SignedPlaced,optical::{Glass,SignedOpticalLayer,compose_signed},
@@ -9,51 +9,7 @@ use supra_window::{Size,WindowId,cpu_content::{Format,Layout,View,ingress::XdgIn
 
 use super::{W,H};
 
-struct Host {
-    child:Child,
-    input:ChildStdin,
-    output:BufReader<ChildStdout>,
-    capture:std::ffi::OsString,
-}
-impl Host {
-    fn start(helper:&Path,dir:&Path)->io::Result<Self> {
-        let capture=std::env::var_os("SUPRA_SERVER_CAPTURE").ok_or_else(||io::Error::other("Missing private capture helper"))?;
-        let mut child=Command::new(helper).env("WAYLAND_DISPLAY","supra-optical-output")
-            .env("WAYLAND_DEBUG","client").stdin(Stdio::piped()).stdout(Stdio::piped())
-            .stderr(std::fs::File::create(dir.join("output.trace"))?).spawn()?;
-        let input=child.stdin.take().expect("piped");
-        let output=BufReader::new(child.stdout.take().expect("piped"));
-        Ok(Self{child,input,output,capture})
-    }
-    fn expect(&mut self,expected:&str)->io::Result<()> {
-        let mut line=String::new();
-        self.output.read_line(&mut line)?;
-        if line!=format!("{expected}\n") { return Err(io::Error::other(format!("Expected {expected}, got {line:?}"))); }
-        Ok(())
-    }
-    fn present(&mut self,pixels:&[[u8;4]],n:u32,dir:&Path)->io::Result<()> {
-        let rgba:Vec<u8>=pixels.iter().flatten().copied().collect();
-        self.input.write_all(&rgba)?;
-        self.input.flush()?;
-        self.expect(&format!("FRAME {n}"))?;
-        let status=Command::new("bash").arg(&self.capture).arg(dir).arg(n.to_string())
-            .env("WAYLAND_DISPLAY","supra-optical-output").env_remove("WAYLAND_DEBUG")
-            .stdin(Stdio::null()).stdout(Stdio::null()).status()?;
-        if !status.success() { return Err(io::Error::other("Host capture failed")); }
-        self.input.write_all(b"A")?;
-        self.input.flush()
-    }
-    fn finish(&mut self)->io::Result<()> {
-        self.expect("RELEASE 2")?;
-        if !self.child.wait()?.success() { return Err(io::Error::other("Output client failed")); }
-        Ok(())
-    }
-}
-impl Drop for Host {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(),Ok(None)) { let _=self.child.kill(); let _=self.child.wait(); }
-    }
-}
+use super::host::Host;
 
 pub(super) struct Integrated {
     pane:WindowId,
@@ -63,7 +19,7 @@ pub(super) struct Integrated {
 }
 impl Integrated {
     pub(super) fn from_environment(c:&mut XdgIngress,dir:&Path)->io::Result<Option<Self>> {
-        let Some(helper)=std::env::var_os("SUPRA_SERVER_OUTPUT_HELPER") else { return Ok(None); };
+        let Some(host)=Host::from_environment(dir,2)? else { return Ok(None); };
         let (w,h)=(84,54);
         let client=c.connect().unwrap();
         let pane=c.create_toplevel(client,1).unwrap();
@@ -77,7 +33,7 @@ impl Integrated {
         let material=Glass{sigma:2.0,radius:14.0,corner:Corner::BezierG2,
             material:Material::new(10.0,8.0,1.0,[1.44,1.5,1.56],[0.8;3],0.08).unwrap(),reflection:[0.9;3]};
         Ok(Some(Self{pane,material,presenter:OpticalPresentation::new(c.coordinator(),W,H).unwrap(),
-            host:Host::start(Path::new(&helper),dir)?}))
+            host}))
     }
 
     pub(super) fn frame(&mut self,c:&mut XdgIngress,window:WindowId,callback:u64,n:u32,dir:&Path)->io::Result<()> {

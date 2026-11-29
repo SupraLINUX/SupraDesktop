@@ -8,7 +8,9 @@ import sys
 EVENT = re.compile(r"\b([a-z_0-9]+)[#@](\d+)\.([a-z_0-9]+)\((.*)\)")
 
 
-def verify_trace(trace):
+def verify_trace(trace, expected_frames=2):
+    if expected_frames not in (2,4):
+        raise ValueError("Unsupported lab frame count")
     # IDs are reusable across object lifetimes. Track live callback purpose,
     # not membership in a historical set; delete_id can precede done in a
     # libwayland debug trace, so consume on the typed event itself.
@@ -100,9 +102,9 @@ def verify_trace(trace):
             if buffers.get(oid) != "released":
                 raise ValueError("Buffer destroyed before release")
             buffers[oid] = "destroyed"
-    if (frames != 2 or releases != 2 or len(buffers) != 2 or
+    if (frames != expected_frames or releases != expected_frames or len(buffers) != expected_frames or
         any(v != "destroyed" for v in buffers.values()) or callbacks or
-        len(surfaces) != 1 or next(iter(surfaces.values()))["commits"] != 4):
+        len(surfaces) != 1 or next(iter(surfaces.values()))["commits"] != expected_frames + 2):
         raise ValueError(f"Incomplete host lifecycle: frames={frames}, releases={releases}, buffers={buffers}, callbacks={callbacks}")
 
 

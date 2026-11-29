@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap,io::{self,BufRead,BufReader,Write},path::Path,process::{Command,Stdio}};
 use supra_window::{Size,buffers::Completion,cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
+mod host;
 mod optics;
 mod multi;
 

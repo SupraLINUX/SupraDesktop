@@ -27,7 +27,7 @@ fn placement(window:WindowId)->Placement { Placement{window,x:0,y:0,callback_eli
 pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)->io::Result<()> {
     let mut ingress=XdgIngress::new(4*BYTES);
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
-    let mut scene=scene::Scene::new(&ingress);
+    let mut scene=scene::Scene::new(&ingress,dir)?;
     let mut live=BTreeMap::<u32,Connection>::new();
     let mut created=0;
     let mut first_buffer=None;
@@ -141,6 +141,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
         writer.flush()?;
     }
     if created!=2||disconnected!=2||!live.is_empty() { return Err(invalid()); }
+    scene.finish()?;
     println!("SUPRA_MULTI_COMPLETE");
     Ok(())
 }

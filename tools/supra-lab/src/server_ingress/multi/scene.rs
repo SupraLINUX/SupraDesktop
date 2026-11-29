@@ -1,6 +1,7 @@
 //! Independent multi-window presentation boundary. Placements are explicit
 //! trusted lab policy, never a client request or desktop window manager.
 use super::{ppm,W,H};
+use super::super::host::Host;
 use std::{io,path::Path};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 use supra_window::{WindowId,cpu_content::ingress::XdgIngress};
@@ -16,11 +17,17 @@ impl Shot {
 
 pub(super) struct Scene {
     presenter:CpuPresentation,
+    host:Option<Host>,
 }
 
 impl Scene {
-    pub(super) fn new(ingress:&XdgIngress)->Self {
-        Self{presenter:CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap()}
+    pub(super) fn new(ingress:&XdgIngress,dir:&Path)->io::Result<Self> {
+        Ok(Self{presenter:CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap(),
+            host:Host::from_environment(dir,4)?})
+    }
+    pub(super) fn finish(mut self)->io::Result<()> {
+        if let Some(host)=&mut self.host { host.finish()?; }
+        Ok(())
     }
 
     pub(super) fn capture(&mut self,ingress:&mut XdgIngress,a:Option<WindowId>,b:WindowId,
@@ -34,6 +41,11 @@ impl Scene {
         let pixels=self.presenter.pixels(&submission.token).unwrap();
         assert!(pixels.iter().all(|p|p[3]==255));
         std::fs::write(dir.join(format!("scene-{}.ppm",shot.name())),ppm(pixels))?;
+        if let Some(host)=&mut self.host {
+            let n=match shot { Shot::Stacked=>1,Shot::Reversed=>2,Shot::Retired=>3,Shot::Updated=>4 };
+            // Complete canonical callback only after the actual host frame.
+            host.present(pixels,n,dir)?;
+        }
         let expected=callback.map_or_else(Vec::new,|cb|vec![(b,vec![cb])]);
         assert_eq!(self.presenter.complete_ingress(ingress,&submission.token).unwrap(),expected);
         // Re-submit identical scene: no new damage or callbacks.
