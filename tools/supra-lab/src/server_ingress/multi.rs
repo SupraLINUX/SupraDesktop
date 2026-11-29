@@ -66,7 +66,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 let frame=presenter.submit(ingress.coordinator(),&[placement(survivor.window)]).unwrap();
                 assert_eq!(ppm(presenter.pixels(&frame.token).unwrap()),std::fs::read(dir.join("client-2-frame-1.ppm"))?);
                 assert!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap().is_empty());
-                scene.capture(&mut ingress,None,survivor.window,false,None,"retired",dir)?;
+                scene.capture(&mut ingress,None,survivor.window,scene::Shot::Retired,None,dir)?;
                 println!("SUPRA_MULTI_DISCONNECT_1_SURVIVOR_EXACT");
             } else {
                 assert_eq!((a.frames,a.phase),(2,4));
@@ -112,11 +112,11 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                         presenter.discard(&frame.token).unwrap();
                         if a.frames==1 {
                             assert!(lower.is_some());
-                            scene.capture(&mut ingress,lower,a.window,false,Some(callback),"stacked",dir)?;
-                            scene.capture(&mut ingress,lower,a.window,true,None,"reversed",dir)?;
+                            scene.capture(&mut ingress,lower,a.window,scene::Shot::Stacked,Some(callback),dir)?;
+                            scene.capture(&mut ingress,lower,a.window,scene::Shot::Reversed,None,dir)?;
                         } else {
                             assert!(lower.is_none());
-                            scene.capture(&mut ingress,None,a.window,false,Some(callback),"updated",dir)?;
+                            scene.capture(&mut ingress,None,a.window,scene::Shot::Updated,Some(callback),dir)?;
                         }
                     } else {
                         assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(a.window,vec![callback])]);
