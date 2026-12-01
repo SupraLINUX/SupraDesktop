@@ -84,3 +84,5 @@ Original, dependency-free WireWindows adapter maps backend-supplied uint32 confi
 
 ## M02 keyboard subgate
 Pure delivery policy implemented experimentally; tests pending CI. Real wl_keyboard keymap/focus/held-state trace, physical input, IME and production seat remain NOT_RUN. See [Wayland specification](specifications/WAYLAND_SPEC.md). No milestone completion claimed.
+
+M02 keyboard wire subgate VERIFIED at d9bd7a9, [46632774298](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46632774298): two private real clients, keymap and 14 ordered non-keymap events. Full seat and physical input remain NOT_RUN; no M02 completion claim.
