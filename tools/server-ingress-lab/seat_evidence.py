@@ -4,7 +4,6 @@ Only this controlled v1 capability/focus case is certified.
 """
 import re
 from evidence import EVENT
-from lifecycle_evidence import ref
 from keyboard_evidence import events as keyboard_events
 from pointer_evidence import events as pointer_events
 
@@ -26,7 +25,16 @@ def seat_identity(trace):
                 globals_seen.append((int(fields[0]), int(fields[2])))
         if iface == "wl_registry" and request and event == "bind" and '"wl_seat"' in args:
             fields = [v.strip() for v in args.split(",")]
-            bindings.append((int(fields[0]), int(fields[2]), ref(args, "wl_seat")))
+            # wl_registry.bind is dynamically typed; libwayland may print
+            # [unknown] rather than the bound interface on its new-id argument.
+            # The explicit interface string, advertised global, version,
+            # capabilities event and requests still must identify one seat.
+            if len(fields)!=4 or fields[1]!='"wl_seat"':
+                raise ValueError("Malformed seat bind")
+            new_id = re.fullmatch(r"new id (?:\[unknown\]|wl_seat)[#@](\d+)", fields[3])
+            if new_id is None:
+                raise ValueError("Invalid seat new-id")
+            bindings.append((int(fields[0]), int(fields[2]), new_id[1]))
         if iface == "wl_seat":
             if not request and event == "capabilities":
                 caps.append((oid, int(args)))

@@ -29,6 +29,9 @@ jobs:
       - name: Install private host readback tools
         if: matrix.mode == 'integrated' || matrix.mode == 'multi-host'
         run: sudo apt-get install -y --no-install-recommends weston python3-pil
+      - name: Check shared seat trace parser regression
+        if: matrix.mode == 'seat'
+        run: python3 tools/server-ingress-lab/test_seat_evidence.py
       - name: Real client to SupraWindow and CPU renderer
         run: bash tools/server-ingress-lab/run.sh evidence-server ${{ matrix.mode }}
       - uses: actions/upload-artifact@v4
