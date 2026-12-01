@@ -7,6 +7,7 @@ mod host;
 mod optics;
 mod multi;
 mod reconnect;
+mod multisurface;
 
 const W:u32=160;
 const H:u32=96;
@@ -109,7 +110,9 @@ pub fn run(helper:&Path,dir:&Path)->io::Result<()> {
     let mut child=Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut writer=child.stdin.take().expect("piped stdin");
     let mut reader=BufReader::new(child.stdout.take().expect("piped stdout"));
-    let result=if std::env::var_os("SUPRA_SERVER_RECONNECT").is_some() {
+    let result=if std::env::var_os("SUPRA_SERVER_MULTISURFACE").is_some() {
+        multisurface::events(&mut reader,&mut writer,dir)
+    } else if std::env::var_os("SUPRA_SERVER_RECONNECT").is_some() {
         reconnect::events(&mut reader,&mut writer,dir)
     } else if std::env::var_os("SUPRA_SERVER_MULTI").is_some() {
         multi::events(&mut reader,&mut writer,dir)

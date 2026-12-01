@@ -22,6 +22,8 @@ struct app {
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
     bool pointer_capability, keyboard_capability;
+};
+struct surface_state {
     bool configured, closed, frame;
 };
 struct image {
@@ -78,28 +80,28 @@ static void removed(void *data, struct wl_registry *registry, uint32_t name) {
 }
 static const struct wl_registry_listener registry_listener = {.global = global, .global_remove = removed};
 static void configured(void *data, struct xdg_surface *surface, uint32_t serial) {
-    struct app *a = data;
+    struct surface_state *s = data;
     xdg_surface_ack_configure(surface, serial);
-    a->configured = true;
+    s->configured = true;
 }
 static const struct xdg_surface_listener surface_listener = {.configure = configured};
 static void toplevel_configure(void *data, struct xdg_toplevel *top, int32_t w, int32_t h, struct wl_array *states) {
     (void)data; (void)top; (void)w; (void)h; (void)states;
 }
 static void closed(void *data, struct xdg_toplevel *top) {
-    (void)top; ((struct app *)data)->closed = true;
+    (void)top; ((struct surface_state *)data)->closed = true;
 }
 static const struct xdg_toplevel_listener top_listener = {.configure = toplevel_configure, .close = closed};
 static void done(void *data, struct wl_callback *cb, uint32_t time) {
-    (void)time; ((struct app *)data)->frame = true; wl_callback_destroy(cb);
+    (void)time; ((struct surface_state *)data)->frame = true; wl_callback_destroy(cb);
 }
 static const struct wl_callback_listener frame_listener = {.done = done};
 static void released(void *data, struct wl_buffer *buffer) {
     (void)buffer; ((struct image *)data)->released = true;
 }
 static const struct wl_buffer_listener buffer_listener = {.release = released};
-static void pump(struct app *a) {
-    check(!a->closed && wl_display_dispatch(a->display) >= 0, "Wayland disconnected or closed");
+static void pump(struct app *a,struct surface_state *s) {
+    check(!s->closed && wl_display_dispatch(a->display) >= 0, "Wayland disconnected or closed");
 }
 static void fill(struct image *image) {
     uint8_t rgba[BYTES];
@@ -124,8 +126,73 @@ static void prepare(struct app *a, struct image *image) {
     check(image->buffer != NULL, "Cannot create buffer");
     wl_buffer_add_listener(image->buffer, &buffer_listener, image);
 }
+/* Independent toplevel callback state, shared display/global proxies. */
+struct lab_window {
+    struct surface_state state;
+    struct wl_surface *surface;
+    struct xdg_surface *xdg;
+    struct xdg_toplevel *top;
+    struct image images[2];
+    unsigned frames;
+};
+static void lab_open(struct app *a,struct lab_window *w) {
+    w->surface=wl_compositor_create_surface(a->compositor);
+    w->xdg=xdg_wm_base_get_xdg_surface(a->wm,w->surface);
+    w->top=xdg_surface_get_toplevel(w->xdg);
+    xdg_surface_add_listener(w->xdg,&surface_listener,&w->state);
+    xdg_toplevel_add_listener(w->top,&top_listener,&w->state);
+    wl_surface_commit(w->surface);
+    while (!w->state.configured) pump(a,&w->state);
+}
+static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
+    check(w->frames<2,"too many fixture frames");
+    struct image *image=&w->images[w->frames];
+    prepare(a,image);
+    w->state.frame=false;
+    struct wl_callback *cb=wl_surface_frame(w->surface);
+    wl_callback_add_listener(cb,&frame_listener,&w->state);
+    wl_surface_attach(w->surface,image->buffer,0,0);
+    wl_surface_damage(w->surface,0,0,WIDTH,HEIGHT);
+    wl_surface_commit(w->surface);
+    while (!w->state.frame) pump(a,&w->state);
+    printf("SURFACE %u FRAME %u\n",slot,++w->frames);fflush(stdout);
+}
+static void lab_close(struct app *a,struct lab_window *w) {
+    check(w->frames==2,"incomplete surface frames");
+    wl_surface_attach(w->surface,NULL,0,0);
+    wl_surface_commit(w->surface);
+    for (unsigned n=0;n<w->frames;++n) {
+        while (!w->images[n].released) pump(a,&w->state);
+        wl_buffer_destroy(w->images[n].buffer);
+        munmap(w->images[n].pixels,BYTES);
+    }
+    xdg_toplevel_destroy(w->top);
+    xdg_surface_destroy(w->xdg);
+    wl_surface_destroy(w->surface);
+    check(wl_display_roundtrip(a->display)>=0,"surface retirement roundtrip");
+    puts("SURFACE 1 RETIRED");fflush(stdout);
+}
+static void multi_surface_fixture(struct app *a) {
+    struct lab_window first={0},second={0},replacement={0};
+    lab_open(a,&first);lab_draw(a,&first,1);
+    check(fgetc(stdin)=='A',"first acknowledgement");
+    lab_open(a,&second);lab_draw(a,&second,2);
+    check(fgetc(stdin)=='A',"second acknowledgement");
+    lab_draw(a,&first,1);
+    check(fgetc(stdin)=='A',"first retirement acknowledgement");
+    lab_close(a,&first);
+    check(fgetc(stdin)=='A',"replacement acknowledgement");
+    lab_open(a,&replacement);lab_draw(a,&replacement,3);
+    check(fgetc(stdin)=='A',"replacement frame acknowledgement");
+    lab_draw(a,&second,2);
+    // Parent kills this controlled child with two mapped toplevels.
+    check(fgetc(stdin)==EOF,"unexpected multisurface continuation");
+    check(false,"mandatory interruption did not occur");
+}
+
 int main(void) {
     struct app a = {0};
+    struct surface_state s = {0};
     struct image images[4] = {0};
     const char *count = getenv("SUPRA_HOST_FRAME_COUNT");
     check(!count || !strcmp(count,"2") || !strcmp(count,"4"), "Invalid lab frame count");
@@ -149,14 +216,15 @@ int main(void) {
         check(a.keyboard!=NULL,"Missing keyboard");
         check(wl_display_roundtrip(a.display)>=0,"Keyboard keymap roundtrip");
     }
+    if (getenv("SUPRA_SERVER_MULTISURFACE")) multi_surface_fixture(&a);
     struct wl_surface *surface = wl_compositor_create_surface(a.compositor);
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(a.wm, surface);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
-    xdg_surface_add_listener(xdg, &surface_listener, &a);
-    xdg_toplevel_add_listener(top, &top_listener, &a);
+    xdg_surface_add_listener(xdg, &surface_listener, &s);
+    xdg_toplevel_add_listener(top, &top_listener, &s);
     xdg_toplevel_set_title(top, "SupraDesktop optical output lab");
     wl_surface_commit(surface);
-    while (!a.configured) pump(&a);
+    while (!s.configured) pump(&a,&s);
     for (unsigned n = 0; n < frames; ++n) {
         struct image *image = &images[remap ? 0 : n];
         if (remap && n == 1) {
@@ -166,13 +234,13 @@ int main(void) {
         } else {
             prepare(&a, image);
         }
-        a.frame = false;
+        s.frame = false;
         struct wl_callback *callback = wl_surface_frame(surface);
-        wl_callback_add_listener(callback, &frame_listener, &a);
+        wl_callback_add_listener(callback, &frame_listener, &s);
         wl_surface_attach(surface, image->buffer, 0, 0);
         wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT);
         wl_surface_commit(surface);
-        while (!a.frame) pump(&a);
+        while (!s.frame) pump(&a,&s);
         printf("FRAME %u\n", n+1); fflush(stdout);
         /* Hold the mapped frame until parent acknowledges; in the readback
          * job the independent host capture must finish before this byte. */
@@ -184,12 +252,12 @@ int main(void) {
         }
         check(command == 'A', "Missing renderer frame acknowledgment");
         if (remap && n == 0) {
-            while (!image->released) pump(&a);
+            while (!image->released) pump(&a,&s);
             wl_surface_attach(surface, NULL, 0, 0);
             wl_surface_commit(surface);
-            a.configured = false;
+            s.configured = false;
             wl_surface_commit(surface);
-            while (!a.configured) pump(&a);
+            while (!s.configured) pump(&a,&s);
         }
     }
     // Storage lifetime is independent of the drawing callback. Two distinct
@@ -197,7 +265,7 @@ int main(void) {
     wl_surface_attach(surface, NULL, 0, 0);
     wl_surface_commit(surface);
     for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
-        while (!images[n].released) pump(&a);
+        while (!images[n].released) pump(&a,&s);
     }
     // Drain leave on the still-live pointer/surface before destroying proxies.
     if (a.pointer||a.keyboard) check(wl_display_roundtrip(a.display)>=0,"Input unmap roundtrip failed");

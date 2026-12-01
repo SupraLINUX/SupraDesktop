@@ -90,3 +90,5 @@ M02 keyboard wire subgate VERIFIED at d9bd7a9, [46632774298](https://github.com/
 M02 combined private seat v1 subgate VERIFIED at 9a208e3 ([46634660787](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46634660787)): one seat with independent keyboard and pointer focus, 27 real wire events and prior seven modes unchanged. Dynamic client/resource lifecycle, physical devices and full seat remain NOT_RUN. No milestone completion claimed.
 
 M02 dynamic surface connection subgate VERIFIED at 36a035a ([46644884355](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46644884355)), three concurrent/four total real connections, repeated protocol IDs and distinct canonical windows. Seat resource replacement gate IMPLEMENTED pending CI. No M02 completion claim.
+
+M02 bounded seat reconnect VERIFIED at c9c8e14 ([46646013028](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46646013028)); all ten modes PASS, 22 input events, 168960 exact pixels. Multi-toplevel connection subgate IMPLEMENTED, validation pending. No milestone completion claimed.

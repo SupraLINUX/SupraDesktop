@@ -15,24 +15,40 @@
 #include <time.h>
 
 enum { W=160,H=96,BYTES=W*H*4 };
-struct app {
-    unsigned id;
+struct connection {
+    unsigned id,created_surfaces,live_surfaces;
     struct wl_client *client;
-    struct wl_list live_link;
+    struct wl_list link,surfaces;
+    struct wl_listener disconnect;
+};
+struct app {
+    struct connection *owner;
+    uint32_t object;
+    struct wl_list link;
     struct wl_resource *surface,*xdg,*top,*attached,*callback;
-    struct wl_listener disconnect, buffer_destroy;
+    struct wl_listener buffer_destroy;
     bool has_attach, watching, configured, mapped, remap;
     unsigned frames;
 };
-static struct wl_list live_apps;
+static struct wl_list live_connections;
 static struct wl_display *display;
-static bool multi, remap, pointer_mode, keyboard_mode, reconnect;
+static bool multi, remap, pointer_mode, keyboard_mode, reconnect, multisurface;
 static unsigned created, retired, live_count;
 static unsigned total_limit(void) { return reconnect?4u:multi?2u:1u; }
 static unsigned live_limit(void) { return reconnect?3u:multi?2u:1u; }
+static struct connection *find_connection(struct wl_client *client) {
+    struct connection *c;
+    wl_list_for_each(c,&live_connections,link) if (c->client==client) return c;
+    return NULL;
+}
 static struct app *find_app(unsigned id) {
-    struct app *a;
-    wl_list_for_each(a,&live_apps,live_link) if (a->id==id) return a;
+    struct connection *c;
+    wl_list_for_each(c,&live_connections,link) {
+        if (c->id==id&&c->live_surfaces==1) {
+            struct app *a;
+            wl_list_for_each(a,&c->surfaces,link) return a;
+        }
+    }
     return NULL;
 }
 static void check(bool ok,const char *message) {
@@ -58,7 +74,8 @@ static void response(void) {
 }
 static void prefix(const struct app *a, const char *name) {
     printf("%s",name);
-    if (multi) printf(" %u",a->id);
+    if (multi) printf(" %u",a->owner->id);
+    if (multisurface) printf(" %u %u",a->owner->id,a->object);
 }
 static void command(const struct app *a,const char *name) {
     prefix(a,name);putchar('\n');fflush(stdout);response();
@@ -73,18 +90,29 @@ static void stop_watch(struct app *a) {
 }
 static void disconnected(struct wl_listener *l,void *data) {
     (void)data;
-    struct app *a=wl_container_of(l,a,disconnect);
-    stop_watch(a);
-    // The client-destroy signal precedes resource destruction. Remove
-    // routing first; the lab's remaining resource destructors do not
-    // dereference app userdata (the buffer listener was detached above).
-    wl_list_remove(&a->live_link);
-    wl_list_remove(&a->disconnect.link);
+    struct connection *c=wl_container_of(l,c,disconnect);
+    // Remove routing and detach all pending-buffer watches before libwayland
+    // destroys the remaining resources. Their destructors do not use app data.
+    wl_list_remove(&c->link);
+    wl_list_remove(&c->disconnect.link);
     check(live_count>0,"live connection accounting");
     --live_count;
-    if (multi) command(a,"DISCONNECT");
-    else check(a->frames==2&&!a->surface,"incomplete client lifecycle");
-    free(a);
+    struct app *a,*next;
+    wl_list_for_each(a,&c->surfaces,link) stop_watch(a);
+    if (multisurface) {
+        printf("DISCONNECT %u\n",c->id);fflush(stdout);response();
+        check(c->created_surfaces==3&&c->live_surfaces==2,"incomplete multisurface lifecycle");
+    } else {
+        check(c->live_surfaces==1,"legacy surface accounting");
+        wl_list_for_each(a,&c->surfaces,link) {
+            if (multi) command(a,"DISCONNECT");
+            else check(a->frames==2&&!a->surface,"incomplete client lifecycle");
+        }
+    }
+    wl_list_for_each_safe(a,next,&c->surfaces,link) {
+        wl_list_remove(&a->link);free(a);
+    }
+    free(c);
     if (++retired==total_limit()) wl_display_terminate(display);
 }
 static void buffer_gone(struct wl_listener *l,void *data) {
@@ -149,30 +177,46 @@ static void commit(struct wl_client *c,struct wl_resource *r) {
 }
 static void destroy_surface(struct wl_client *c,struct wl_resource *r) {
     (void)c;struct app *a=state(r);check(!a->mapped&&!a->callback&&a->frames==2,"surface destroyed too early");
+    check(!a->top&&!a->xdg,"role not destroyed before surface");
     command(a,"DESTROY");stop_watch(a);a->surface=NULL;wl_resource_destroy(r);
+    if (multisurface) {
+        wl_list_remove(&a->link);
+        --a->owner->live_surfaces;
+        free(a);
+    }
 }
 static const struct wl_surface_interface surface_impl={
     .destroy=destroy_surface,.attach=attach,.damage=damage,.frame=frame,
     .set_opaque_region=region,.set_input_region=region,.commit=commit
 };
 static void create_surface(struct wl_client *c,struct wl_resource *r,uint32_t id) {
-    (void)r;
-    struct app *existing;
-    wl_list_for_each(existing,&live_apps,live_link) {
-        if (existing->client==c) {
-            wl_resource_post_error(r,0,"One surface per connection in this lab");return;
+    struct connection *owner=find_connection(c);
+    if (!owner) {
+        check(created<total_limit()&&live_count<live_limit(),"connection capacity");
+        owner=calloc(1,sizeof *owner);
+        if (!owner) { wl_client_post_no_memory(c);return; }
+        owner->client=c;owner->id=++created;
+        wl_list_init(&owner->surfaces);
+        wl_list_insert(&live_connections,&owner->link);++live_count;
+        owner->disconnect.notify=disconnected;
+        wl_client_add_destroy_listener(c,&owner->disconnect);
+        if (multisurface) {
+            printf("CONNECT %u\n",owner->id);fflush(stdout);response();
         }
     }
-    check(created<total_limit()&&live_count<live_limit(),"connection capacity");
+    if (owner->live_surfaces>=(multisurface?2u:1u)||owner->created_surfaces>=(multisurface?3u:1u)) {
+        wl_resource_post_error(r,0,"Controlled surface capacity");return;
+    }
     struct app *a=calloc(1,sizeof *a);
     if (!a) { wl_client_post_no_memory(c);return; }
-    a->id=++created;a->remap=remap;a->client=c;
-    wl_list_insert(&live_apps,&a->live_link);++live_count;
+    a->owner=owner;a->object=id;a->remap=remap;
     a->surface=wl_resource_create(c,&wl_surface_interface,1,id);
     check(a->surface!=NULL,"surface allocation");
     wl_resource_set_implementation(a->surface,&surface_impl,a,NULL);
-    if (multi) { prefix(a,"CONNECT");printf(" %u\n",id);fflush(stdout);response(); }
-    a->disconnect.notify=disconnected;wl_client_add_destroy_listener(c,&a->disconnect);
+    wl_list_insert(&owner->surfaces,&a->link);
+    ++owner->live_surfaces;++owner->created_surfaces;
+    if (multisurface) command(a,"CREATE");
+    else if (multi) { prefix(a,"CONNECT");printf(" %u\n",id);fflush(stdout);response(); }
 }
 static const struct wl_compositor_interface compositor_impl={.create_surface=create_surface};
 static void bind_compositor(struct wl_client *c,void *data,uint32_t version,uint32_t id) {
@@ -220,7 +264,9 @@ int main(void) {
     reconnect=getenv("SUPRA_SERVER_RECONNECT")!=NULL;
     check(!reconnect||(multi&&((!pointer_mode&&!keyboard_mode)||(pointer_mode&&keyboard_mode&&getenv("SUPRA_SERVER_RECONNECT_SEAT")))),"invalid reconnect capability fixture");
     check(!(remap&&multi),"incompatible modes");
-    wl_list_init(&live_apps);
+    multisurface=getenv("SUPRA_SERVER_MULTISURFACE")!=NULL;
+    check(!multisurface||(!multi&&!remap&&!reconnect&&!pointer_mode&&!keyboard_mode),"incompatible multisurface fixture");
+    wl_list_init(&live_connections);
     display=wl_display_create();check(display!=NULL,"display");
     check(wl_display_init_shm(display)==0,"shm");
     check(wl_global_create(display,&wl_compositor_interface,1,NULL,bind_compositor)!=NULL,"compositor global");
@@ -228,7 +274,7 @@ int main(void) {
     if (pointer_mode||keyboard_mode) check(seat_lab_init(display,pointer_mode,keyboard_mode),"private seat global");
     check(wl_display_add_socket(display,"supra-ingress")==0,"private socket");
     wl_display_run(display);
-    check(created==total_limit()&&retired==total_limit()&&live_count==0&&wl_list_empty(&live_apps),"incomplete connection lifecycle");
+    check(created==total_limit()&&retired==total_limit()&&live_count==0&&wl_list_empty(&live_connections),"incomplete connection lifecycle");
     wl_display_destroy_clients(display);wl_display_destroy(display);
     return 0;
 }

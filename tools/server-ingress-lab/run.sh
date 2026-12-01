@@ -7,15 +7,16 @@ chmod 0700 "$runtime"
 server=
 weston_pid=
 mode=${2:-ingress}
-case "$mode" in ingress|integrated|lifecycle|multi|multi-host|pointer|keyboard|seat|reconnect|reconnect-seat) ;; *) exit 1 ;; esac
+case "$mode" in ingress|integrated|lifecycle|multi|multi-host|pointer|keyboard|seat|reconnect|reconnect-seat|multisurface) ;; *) exit 1 ;; esac
 cleanup() {
     if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
     if [[ -n "$weston_pid" ]]; then kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true; fi
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
-unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT SUPRA_SERVER_POINTER SUPRA_SERVER_KEYBOARD SUPRA_SERVER_RECONNECT SUPRA_SERVER_RECONNECT_SEAT
+unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT SUPRA_SERVER_POINTER SUPRA_SERVER_KEYBOARD SUPRA_SERVER_RECONNECT SUPRA_SERVER_RECONNECT_SEAT SUPRA_SERVER_MULTISURFACE
 if [[ "$mode" = lifecycle ]]; then export SUPRA_SERVER_LIFECYCLE=1; fi
+if [[ "$mode" = multisurface ]]; then export SUPRA_SERVER_MULTISURFACE=1; fi
 if [[ "$mode" = reconnect || "$mode" = reconnect-seat ]]; then export SUPRA_SERVER_MULTI=1 SUPRA_SERVER_RECONNECT=1; fi
 if [[ "$mode" = reconnect-seat ]]; then export SUPRA_SERVER_RECONNECT_SEAT=1; fi
 if [[ "$mode" = multi || "$mode" = multi-host || "$mode" = pointer || "$mode" = keyboard || "$mode" = seat ]]; then export SUPRA_SERVER_MULTI=1; fi
@@ -69,6 +70,7 @@ test -S "$runtime/$WAYLAND_DISPLAY"
 harness=tools/server-ingress-lab/harness.py
 if [[ "$mode" = multi || "$mode" = multi-host || "$mode" = pointer || "$mode" = keyboard || "$mode" = seat ]]; then harness=tools/server-ingress-lab/multi_harness.py; fi
 if [[ "$mode" = reconnect || "$mode" = reconnect-seat ]]; then harness=tools/server-ingress-lab/reconnect_harness.py; fi
+if [[ "$mode" = multisurface ]]; then harness=tools/server-ingress-lab/multisurface_harness.py; fi
 timeout --kill-after=3 60 python3 "$harness" client "$runtime/client" "$out"
 wait "$server"
 server=
