@@ -24,15 +24,19 @@ fn emit(writer:&mut impl Write,events:Vec<Event>,a:Option<WindowId>,b:WindowId)-
     Ok(())
 }
 impl Probe {
-    pub(super) fn both(&mut self,i:&XdgIngress,a:WindowId,b:WindowId,w:&mut impl Write)->io::Result<()> {
+    pub(super) fn cross(&mut self,i:&XdgIngress,a:WindowId,b:WindowId,w:&mut impl Write)->io::Result<()> {
         let o=[origin(a,-17,0),origin(b,37,19)];
         let c=i.coordinator();
         // A was raised by the existing scene policy. Press A, move outside
-        // A over B, release to A, then focus B. Start another grab on A.
+        // A over B, release to A, then focus B without changing keyboard focus.
         emit(w,self.pointer.motion(c,OUTPUT,&o,point(40,20)).unwrap(),Some(a),b)?;
         emit(w,self.pointer.button(c,OUTPUT,&o,LEFT,true).unwrap(),Some(a),b)?;
         emit(w,self.pointer.motion(c,OUTPUT,&o,point(155,50)).unwrap(),Some(a),b)?;
-        emit(w,self.pointer.button(c,OUTPUT,&o,LEFT,false).unwrap(),Some(a),b)?;
+        emit(w,self.pointer.button(c,OUTPUT,&o,LEFT,false).unwrap(),Some(a),b)
+    }
+    pub(super) fn regrab(&mut self,i:&XdgIngress,a:WindowId,b:WindowId,w:&mut impl Write)->io::Result<()> {
+        let o=[origin(a,-17,0),origin(b,37,19)];
+        let c=i.coordinator();
         emit(w,self.pointer.motion(c,OUTPUT,&o,point(10,10)).unwrap(),Some(a),b)?;
         emit(w,self.pointer.button(c,OUTPUT,&o,LEFT,true).unwrap(),Some(a),b)
     }

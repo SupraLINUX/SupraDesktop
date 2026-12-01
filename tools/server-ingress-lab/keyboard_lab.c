@@ -1,4 +1,4 @@
-/* Private controlled wl_seat v1 keyboard-only transport. No device access. */
+/* Private controlled wl_keyboard v1 transport. No device access. */
 #define _GNU_SOURCE
 #include "keyboard_lab.h"
 #include <xkbcommon/xkbcommon.h>
@@ -53,7 +53,7 @@ static int keymap_fd(uint32_t *size) {
     return fd;
 }
 
-static void get_keyboard(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
+void keyboard_lab_get(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
     unsigned free_slot=2;
     for (unsigned i=0;i<2;i++) {
         if (slots[i]&&wl_resource_get_client(slots[i])==client) {
@@ -72,21 +72,6 @@ static void get_keyboard(struct wl_client *client,struct wl_resource *seat,uint3
     wl_keyboard_send_keymap(k,WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,fd,size);
     close(fd);
 }
-static void unsupported(struct wl_client *c,struct wl_resource *r,uint32_t id) {
-    (void)c;(void)id;wl_resource_post_error(r,0,"Capability not advertised");
-}
-static const struct wl_seat_interface seat_impl={.get_pointer=unsupported,.get_keyboard=get_keyboard,.get_touch=unsupported};
-static void bind_seat(struct wl_client *c,void *data,uint32_t version,uint32_t id) {
-    (void)data;(void)version;
-    struct wl_resource *r=wl_resource_create(c,&wl_seat_interface,1,id);
-    if (!r) { wl_client_post_no_memory(c);return; }
-    wl_resource_set_implementation(r,&seat_impl,NULL,NULL);
-    wl_seat_send_capabilities(r,WL_SEAT_CAPABILITY_KEYBOARD);
-}
-bool keyboard_lab_init(struct wl_display *display) {
-    return wl_global_create(display,&wl_seat_interface,1,NULL,bind_seat)!=NULL;
-}
-
 /* Parse only bounded decimal fields from the private Rust pipe. */
 static bool numbers(const char *p,uint32_t *values,size_t *count) {
     *count=0;

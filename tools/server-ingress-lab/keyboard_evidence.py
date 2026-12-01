@@ -72,10 +72,13 @@ def events(trace):
     return result, serials, keymaps[0]
 
 
-def verify(a, b):
+def verify(a, b, combined=False):
     first, sa, size_a = events(a)
     second, sb, size_b = events(b)
-    if first != [("E",42),("M",1,0,0,0),("K",30,1)]:
+    expected_first = [("E",42),("M",1,0,0,0),("K",30,1)]
+    if combined:
+        expected_first.extend([("K",31,1),("K",31,0)])
+    if first != expected_first:
         raise ValueError(f"Wrong first-client keyboard: {first}")
     if second != [("E",),("M",0,0,0,0),("K",42,1),("M",1,0,0,0),("L",),
                   ("E",30,42),("M",1,0,0,0),("K",30,0),("K",42,0),("M",0,0,0,0),("L",)]:

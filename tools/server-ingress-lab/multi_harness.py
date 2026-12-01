@@ -150,7 +150,11 @@ def verify(out):
         report.update(verify_pointer(trace1,trace2))
     if os.environ.get("SUPRA_SERVER_KEYBOARD"):
         from keyboard_evidence import verify as verify_keyboard
-        report.update(verify_keyboard(trace1,trace2))
+        combined=bool(os.environ.get("SUPRA_SERVER_POINTER"))
+        report.update(verify_keyboard(trace1,trace2,combined=combined))
+        if combined:
+            from seat_evidence import verify as verify_seat
+            report.update(verify_seat(trace1,trace2))
     data=json.dumps(report,sort_keys=True)+"\n"
     (out/"multi-report.json").write_text(data)
     print(data,end="")

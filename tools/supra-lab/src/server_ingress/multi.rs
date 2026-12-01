@@ -122,7 +122,11 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                             if let Some(k)=&mut keys { k.stacked(&ingress,lower.unwrap(),a.window,writer)?; }
                             scene.capture(&mut ingress,lower,a.window,scene::Shot::Reversed,None,dir)?;
                             if let Some(k)=&mut keys { k.reversed(&ingress,lower.unwrap(),a.window,writer)?; }
-                            if let Some(p)=&mut probe { p.both(&ingress,lower.unwrap(),a.window,writer)?; }
+                            if let Some(p)=&mut probe {
+                                p.cross(&ingress,lower.unwrap(),a.window,writer)?;
+                                if let Some(k)=&mut keys { k.crossed(&ingress,lower.unwrap(),a.window,writer)?; }
+                                p.regrab(&ingress,lower.unwrap(),a.window,writer)?;
+                            }
                         } else {
                             assert!(lower.is_none());
                             scene.capture(&mut ingress,None,a.window,scene::Shot::Updated,Some(callback),dir)?;

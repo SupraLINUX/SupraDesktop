@@ -6,6 +6,7 @@
 #include "xdg-shell-server-protocol.h"
 #include "pointer_lab.h"
 #include "keyboard_lab.h"
+#include "seat_lab.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -190,14 +191,13 @@ int main(void) {
     multi=getenv("SUPRA_SERVER_MULTI")!=NULL;
     pointer_mode=getenv("SUPRA_SERVER_POINTER")!=NULL;
     keyboard_mode=getenv("SUPRA_SERVER_KEYBOARD")!=NULL;
-    check(!(pointer_mode&&keyboard_mode)&&(!(pointer_mode||keyboard_mode)||multi),"Input requires exclusive multi-client mode");
+    check(!(pointer_mode||keyboard_mode)||multi,"Input requires multi-client mode");
     check(!(remap&&multi),"incompatible modes");
     display=wl_display_create();check(display!=NULL,"display");
     check(wl_display_init_shm(display)==0,"shm");
     check(wl_global_create(display,&wl_compositor_interface,1,NULL,bind_compositor)!=NULL,"compositor global");
     check(wl_global_create(display,&xdg_wm_base_interface,1,NULL,bind_wm)!=NULL,"wm global");
-    if (pointer_mode) check(pointer_lab_init(display),"pointer seat global");
-    if (keyboard_mode) check(keyboard_lab_init(display),"keyboard seat global");
+    if (pointer_mode||keyboard_mode) check(seat_lab_init(display,pointer_mode,keyboard_mode),"private seat global");
     check(wl_display_add_socket(display,"supra-ingress")==0,"private socket");
     wl_display_run(display);
     check(created==(multi?2u:1u)&&(!multi||retired==2),"incomplete connection lifecycle");

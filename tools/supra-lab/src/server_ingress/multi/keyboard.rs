@@ -40,6 +40,13 @@ impl Probe {
         emit(w,self.keyboard.sync(c),Some(a),b)?;
         emit(w,self.keyboard.key(c,30,true,SHIFT).unwrap(),Some(a),b)
     }
+    pub(super) fn crossed(&mut self,i:&XdgIngress,a:WindowId,b:WindowId,w:&mut impl Write)->io::Result<()> {
+        let c=i.coordinator();
+        assert_eq!(c.focus(),Some(a));
+        // Pointer is over B, but keyboard focus remains A.
+        emit(w,self.keyboard.key(c,31,true,SHIFT).unwrap(),Some(a),b)?;
+        emit(w,self.keyboard.key(c,31,false,SHIFT).unwrap(),Some(a),b)
+    }
     pub(super) fn retired(&mut self,i:&XdgIngress,a:WindowId,b:WindowId,w:&mut impl Write)->io::Result<()> {
         self.keyboard.retire(a);
         let c=i.coordinator();

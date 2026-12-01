@@ -1,4 +1,4 @@
-/* Bounded wl_seat v1 pointer resources. All target decisions arrive from
+/* Bounded wl_pointer v1 resources. All target decisions arrive from
  * the trusted Rust bridge; no client-provided target or injection API. */
 #define _GNU_SOURCE
 #include "pointer_lab.h"
@@ -15,7 +15,7 @@ static void cursor(struct wl_client *c,struct wl_resource *p,uint32_t serial,str
     if (s) wl_resource_post_error(p,WL_POINTER_ERROR_ROLE,"Cursor surfaces outside this lab");
 }
 static const struct wl_pointer_interface pointer_impl={.set_cursor=cursor};
-static void get_pointer(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
+void pointer_lab_get(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
     unsigned free_slot=2;
     for (unsigned i=0;i<2;i++) {
         if (slots[i].pointer && wl_resource_get_client(slots[i].pointer)==client) {
@@ -28,20 +28,6 @@ static void get_pointer(struct wl_client *client,struct wl_resource *seat,uint32
     if (!p) { wl_client_post_no_memory(client);return; }
     slots[free_slot].pointer=p;
     wl_resource_set_implementation(p,&pointer_impl,NULL,pointer_destroyed);
-}
-static void unsupported(struct wl_client *c,struct wl_resource *r,uint32_t id) {
-    (void)c;(void)id;wl_resource_post_error(r,0,"Capability not advertised");
-}
-static const struct wl_seat_interface seat_impl={.get_pointer=get_pointer,.get_keyboard=unsupported,.get_touch=unsupported};
-static void bind_seat(struct wl_client *c,void *data,uint32_t version,uint32_t id) {
-    (void)data;(void)version;
-    struct wl_resource *r=wl_resource_create(c,&wl_seat_interface,1,id);
-    if (!r) { wl_client_post_no_memory(c);return; }
-    wl_resource_set_implementation(r,&seat_impl,NULL,NULL);
-    wl_seat_send_capabilities(r,WL_SEAT_CAPABILITY_POINTER);
-}
-bool pointer_lab_init(struct wl_display *display) {
-    return wl_global_create(display,&wl_seat_interface,1,NULL,bind_seat)!=NULL;
 }
 bool pointer_lab_send(struct wl_display *display,struct wl_resource *surface,char kind,int a,int b) {
     if (!surface) return false;
