@@ -30,7 +30,7 @@ def send(p,n,fixture_id):
         raise ValueError("Missing client frame")
 
 
-def pump_pointer(p):
+def pump_input(p):
     # The fixture client waits for pixels/ack on stdin rather than running
     # a desktop event loop. Explicitly drain pending real wire events while
     # both surfaces are still alive, before the injected SIGKILL.
@@ -46,9 +46,9 @@ def run(client,out):
         send(first,1,1)
         second=start(stack,client,out,2)
         send(second,1,2)
-        if os.environ.get("SUPRA_SERVER_POINTER"):
-            pump_pointer(first)
-            pump_pointer(second)
+        if os.environ.get("SUPRA_SERVER_POINTER") or os.environ.get("SUPRA_SERVER_KEYBOARD"):
+            pump_input(first)
+            pump_input(second)
         first.kill()
         if first.wait(timeout=5)!=-signal.SIGKILL:
             raise ValueError("First client did not terminate")
@@ -60,8 +60,8 @@ def run(client,out):
             time.sleep(0.05)
         else:
             raise ValueError("No canonical disconnect evidence")
-        if os.environ.get("SUPRA_SERVER_POINTER"):
-            pump_pointer(second)
+        if os.environ.get("SUPRA_SERVER_POINTER") or os.environ.get("SUPRA_SERVER_KEYBOARD"):
+            pump_input(second)
         second.stdin.write(b"A");second.stdin.flush()
         send(second,2,3)
         second.stdin.write(b"A");second.stdin.flush()
@@ -148,6 +148,9 @@ def verify(out):
     if os.environ.get("SUPRA_SERVER_POINTER"):
         from pointer_evidence import verify as verify_pointer
         report.update(verify_pointer(trace1,trace2))
+    if os.environ.get("SUPRA_SERVER_KEYBOARD"):
+        from keyboard_evidence import verify as verify_keyboard
+        report.update(verify_keyboard(trace1,trace2))
     data=json.dumps(report,sort_keys=True)+"\n"
     (out/"multi-report.json").write_text(data)
     print(data,end="")

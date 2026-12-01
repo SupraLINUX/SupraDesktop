@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
+#include "keyboard_client.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,7 +20,8 @@ struct app {
     struct xdg_wm_base *wm;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
-    bool pointer_capability;
+    struct wl_keyboard *keyboard;
+    bool pointer_capability, keyboard_capability;
     bool configured, closed, frame;
 };
 struct image {
@@ -35,7 +37,9 @@ static void ping(void *data, struct xdg_wm_base *wm, uint32_t serial) {
 }
 static const struct xdg_wm_base_listener wm_listener = {.ping = ping};
 static void seat_caps(void *data,struct wl_seat *seat,uint32_t caps) {
-    (void)seat;((struct app *)data)->pointer_capability=(caps&WL_SEAT_CAPABILITY_POINTER)!=0;
+    (void)seat;struct app *a=data;
+    a->pointer_capability=(caps&WL_SEAT_CAPABILITY_POINTER)!=0;
+    a->keyboard_capability=(caps&WL_SEAT_CAPABILITY_KEYBOARD)!=0;
 }
 static const struct wl_seat_listener seat_listener={.capabilities=seat_caps};
 static void ptr_enter(void *data,struct wl_pointer *p,uint32_t serial,struct wl_surface *s,wl_fixed_t x,wl_fixed_t y) {
@@ -61,7 +65,7 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
         a->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
     else if (!strcmp(interface, "wl_shm") && !a->shm)
         a->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
-    else if (!strcmp(interface,"wl_seat") && !a->seat && getenv("SUPRA_SERVER_POINTER")) {
+    else if (!strcmp(interface,"wl_seat") && !a->seat && (getenv("SUPRA_SERVER_POINTER")||getenv("SUPRA_SERVER_KEYBOARD"))) {
         a->seat=wl_registry_bind(registry,name,&wl_seat_interface,1);
         wl_seat_add_listener(a->seat,&seat_listener,a);
     } else if (!strcmp(interface, "xdg_wm_base") && !a->wm) {
@@ -139,6 +143,12 @@ int main(void) {
         check(a.pointer!=NULL,"Missing pointer");
         wl_pointer_add_listener(a.pointer,&pointer_listener,&a);
     }
+    if (getenv("SUPRA_SERVER_KEYBOARD")) {
+        check(a.seat&&wl_display_roundtrip(a.display)>=0&&a.keyboard_capability,"Missing private keyboard seat");
+        a.keyboard=keyboard_client_bind(a.seat);
+        check(a.keyboard!=NULL,"Missing keyboard");
+        check(wl_display_roundtrip(a.display)>=0,"Keyboard keymap roundtrip");
+    }
     struct wl_surface *surface = wl_compositor_create_surface(a.compositor);
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(a.wm, surface);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
@@ -167,7 +177,7 @@ int main(void) {
         /* Hold the mapped frame until parent acknowledges; in the readback
          * job the independent host capture must finish before this byte. */
         int command=fgetc(stdin);
-        while (command=='P' && a.pointer) {
+        while (command=='P' && (a.pointer||a.keyboard)) {
             check(wl_display_roundtrip(a.display)>=0,"Pointer roundtrip failed");
             puts("PUMP");fflush(stdout);
             command=fgetc(stdin);
@@ -190,7 +200,7 @@ int main(void) {
         while (!images[n].released) pump(&a);
     }
     // Drain leave on the still-live pointer/surface before destroying proxies.
-    if (a.pointer) check(wl_display_roundtrip(a.display)>=0,"Pointer unmap roundtrip failed");
+    if (a.pointer||a.keyboard) check(wl_display_roundtrip(a.display)>=0,"Input unmap roundtrip failed");
     printf("RELEASE %u\n",frames); fflush(stdout);
     for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
         wl_buffer_destroy(images[n].buffer);
@@ -203,6 +213,7 @@ int main(void) {
     wl_shm_destroy(a.shm);
     wl_compositor_destroy(a.compositor);
     if (a.pointer) wl_pointer_destroy(a.pointer);
+    if (a.keyboard) wl_keyboard_destroy(a.keyboard);
     if (a.seat) wl_seat_destroy(a.seat);
     wl_registry_destroy(registry);
     check(wl_display_roundtrip(a.display) >= 0, "Final protocol roundtrip failed");

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer]
+        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer, keyboard]
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -23,6 +23,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libwayland-dev wayland-protocols
+      - name: Install keyboard-only test tooling
+        if: matrix.mode == 'keyboard'
+        run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
       - name: Install private host readback tools
         if: matrix.mode == 'integrated' || matrix.mode == 'multi-host'
         run: sudo apt-get install -y --no-install-recommends weston python3-pil

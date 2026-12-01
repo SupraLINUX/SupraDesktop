@@ -8,6 +8,7 @@ use supra_render_cpu::presentation::{CpuPresentation,Placement};
 
 mod scene;
 mod pointer;
+mod keyboard;
 
 struct Connection {
     client:ClientId,
@@ -30,6 +31,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
     let mut scene=scene::Scene::new(&ingress,dir)?;
     let mut probe=std::env::var_os("SUPRA_SERVER_POINTER").map(|_|pointer::Probe::default());
+    let mut keys=std::env::var_os("SUPRA_SERVER_KEYBOARD").map(|_|keyboard::Probe::default());
     let mut live=BTreeMap::<u32,Connection>::new();
     let mut created=0;
     let mut first_buffer=None;
@@ -70,6 +72,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 assert!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap().is_empty());
                 scene.capture(&mut ingress,None,survivor.window,scene::Shot::Retired,None,dir)?;
                 if let Some(p)=&mut probe { p.retired(&ingress,a.window,survivor.window,writer)?; }
+                if let Some(k)=&mut keys { k.retired(&ingress,a.window,survivor.window,writer)?; }
                 println!("SUPRA_MULTI_DISCONNECT_1_SURVIVOR_EXACT");
             } else {
                 assert_eq!((a.frames,a.phase),(2,4));
@@ -116,7 +119,9 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                         if a.frames==1 {
                             assert!(lower.is_some());
                             scene.capture(&mut ingress,lower,a.window,scene::Shot::Stacked,Some(callback),dir)?;
+                            if let Some(k)=&mut keys { k.stacked(&ingress,lower.unwrap(),a.window,writer)?; }
                             scene.capture(&mut ingress,lower,a.window,scene::Shot::Reversed,None,dir)?;
+                            if let Some(k)=&mut keys { k.reversed(&ingress,lower.unwrap(),a.window,writer)?; }
                             if let Some(p)=&mut probe { p.both(&ingress,lower.unwrap(),a.window,writer)?; }
                         } else {
                             assert!(lower.is_none());
@@ -133,6 +138,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     ingress.commit(a.client,a.object,None).unwrap();
                     assert!(ingress.coordinator().snapshot(a.window).is_none());
                     assert_eq!(supra_window::input::keyboard_target(ingress.coordinator()),None);
+                    if let Some(k)=&mut keys { k.unmapped(&ingress,a.window,writer)?; }
                     std::fs::write(dir.join("input-unmapped.txt"),b"focus=none\n")?;
                     a.phase=3;
                 }
