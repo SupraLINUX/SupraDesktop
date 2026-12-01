@@ -14,7 +14,7 @@ const POS:Point=Point{x:10,y:20};
 pub(super) struct Probe { pointer:Pointer,keyboard:Keyboard }
 
 fn origins(i:&XdgIngress,live:&Live)->Vec<Origin> {
-    live.iter().filter(|(_,c)|i.coordinator().mapped_size(c.window).is_some()).map(|(&id,c)|{
+    live.iter().filter(|(_,c)|i.coordinator().stacking().contains(&c.window)).map(|(&id,c)|{
         let x=match id { 1|4=>0,2=>-100,3=>100,_=>unreachable!() };
         Origin{window:c.window,position:Point{x,y:0}}
     }).collect()
