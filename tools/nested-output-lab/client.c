@@ -144,10 +144,10 @@ static void lab_open(struct app *a,struct lab_window *w) {
     wl_surface_commit(w->surface);
     while (!w->state.configured) pump(a,&w->state);
 }
-static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
+static void lab_draw_prepared(struct app *a,struct lab_window *w,unsigned slot) {
     check(w->frames<2,"too many fixture frames");
     struct image *image=&w->images[w->frames];
-    prepare(a,image);
+    check(image->buffer!=NULL,"missing prepared frame");
     w->state.frame=false;
     struct wl_callback *cb=wl_surface_frame(w->surface);
     wl_callback_add_listener(cb,&frame_listener,&w->state);
@@ -156,6 +156,29 @@ static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
     wl_surface_commit(w->surface);
     while (!w->state.frame) pump(a,&w->state);
     printf("SURFACE %u FRAME %u\n",slot,++w->frames);fflush(stdout);
+}
+static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
+    check(w->frames<2,"too many fixture frames");
+    prepare(a,&w->images[w->frames]);
+    lab_draw_prepared(a,w,slot);
+}
+static void shared_prepare(struct app *a,struct lab_window *first,struct lab_window *second) {
+    int fd=memfd_create("supra-shared-backing",MFD_CLOEXEC);
+    check(fd>=0&&ftruncate(fd,BYTES)==0,"shared backing allocation");
+    struct wl_shm_pool *pool=wl_shm_create_pool(a->shm,fd,BYTES);
+    check(pool!=NULL,"shared pool");
+    struct image *views[]={&first->images[0],&second->images[0],&first->images[1]};
+    for (size_t n=0;n<sizeof views/sizeof views[0];++n) {
+        struct image *image=views[n];
+        image->pixels=mmap(NULL,BYTES,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        check(image->pixels!=MAP_FAILED,"shared view");
+        image->buffer=wl_shm_pool_create_buffer(pool,0,WIDTH,HEIGHT,WIDTH*4,WL_SHM_FORMAT_XRGB8888);
+        check(image->buffer!=NULL,"shared buffer proxy");
+        wl_buffer_add_listener(image->buffer,&buffer_listener,image);
+    }
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    fill(&first->images[0]);
 }
 static void lab_close(struct app *a,struct lab_window *w) {
     check(w->frames==2,"incomplete surface frames");
@@ -174,12 +197,30 @@ static void lab_close(struct app *a,struct lab_window *w) {
 }
 static void multi_surface_fixture(struct app *a) {
     struct lab_window first={0},second={0},replacement={0};
-    lab_open(a,&first);lab_draw(a,&first,1);
+    bool shared=getenv("SUPRA_SERVER_SHARED_SHM")!=NULL;
+    if (shared) shared_prepare(a,&first,&second);
+    lab_open(a,&first);
+    if (shared) lab_draw_prepared(a,&first,1); else lab_draw(a,&first,1);
     check(fgetc(stdin)=='A',"first acknowledgement");
-    lab_open(a,&second);lab_draw(a,&second,2);
+    lab_open(a,&second);
+    if (shared) lab_draw_prepared(a,&second,2); else lab_draw(a,&second,2);
     check(fgetc(stdin)=='A',"second acknowledgement");
-    lab_draw(a,&first,1);
+    if (shared) {
+        // Three distinct wl_buffers, same storage. Do not modify the bytes
+        // until both previously committed objects have actually released.
+        while (!first.images[0].released||!second.images[0].released) pump(a,&first.state);
+        fill(&first.images[1]);
+        check(!memcmp(first.images[1].pixels,second.images[0].pixels,BYTES),"not shared memory");
+        lab_draw_prepared(a,&first,1);
+    } else lab_draw(a,&first,1);
     check(fgetc(stdin)=='A',"first retirement acknowledgement");
+    if (shared) {
+        check(second.images[0].released,"destroy before release");
+        wl_buffer_destroy(second.images[0].buffer);
+        second.images[0].buffer=NULL;
+        munmap(second.images[0].pixels,BYTES);
+        check(wl_display_roundtrip(a->display)>=0,"buffer retirement roundtrip");
+    }
     lab_close(a,&first);
     check(fgetc(stdin)=='A',"replacement acknowledgement");
     lab_open(a,&replacement);lab_draw(a,&replacement,3);

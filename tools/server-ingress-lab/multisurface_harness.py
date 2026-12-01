@@ -15,13 +15,15 @@ def run(client,out):
         p=subprocess.Popen([str(client)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=trace,
                            env={**os.environ,"WAYLAND_DEBUG":"client"})
         def send(slot,n,pixel_id,ack=True):
-            p.stdin.write(fixture(pixel_id)[0]);p.stdin.flush()
+            if pixel_id is not None:
+                p.stdin.write(fixture(pixel_id)[0]);p.stdin.flush()
             if p.stdout.readline()!=f"SURFACE {slot} FRAME {n}\n".encode():
                 raise ValueError("missing real surface frame")
             if ack:
                 p.stdin.write(b"A");p.stdin.flush()
         try:
-            send(1,1,1);send(2,1,2);send(1,2,3)
+            shared=bool(os.environ.get("SUPRA_SERVER_SHARED_SHM"))
+            send(1,1,1);send(2,1,None if shared else 2);send(1,2,3)
             if p.stdout.readline()!=b"SURFACE 1 RETIRED\n":
                 raise ValueError("missing individual retirement")
             p.stdin.write(b"A");p.stdin.flush()
@@ -40,6 +42,8 @@ def verify(out):
     from evidence import EVENT
     from lifecycle_evidence import ref
     trace=(out/"multisurface.trace").read_text(errors="replace")
+    shared=bool(os.environ.get("SUPRA_SERVER_SHARED_SHM"))
+    destroyed_shared=False
     active={};xdgs={};tops={};callbacks={};buffers={}
     created=[];completed=[];retired=[];configures=[]
     for line in trace.splitlines():
@@ -103,7 +107,10 @@ def verify(out):
             completed.append(a["slot"]);a["cb"]=None
         elif request and iface=="wl_buffer" and name=="destroy":
             sid,released=buffers.pop(oid)
-            if not released or active[sid]["slot"]!=1:raise ValueError("foreign buffer destroy")
+            slot=active[sid]["slot"]
+            if not released or (slot!=1 and not (shared and slot==2 and not destroyed_shared and completed==[1,2,1])):
+                raise ValueError("foreign buffer destroy")
+            if slot==2:destroyed_shared=True
         elif request and iface=="xdg_toplevel" and name=="destroy":
             if active[tops.pop(oid)]["slot"]!=1:raise ValueError("foreign top destroy")
         elif request and iface=="xdg_surface" and name=="destroy":
@@ -128,10 +135,16 @@ def verify(out):
         else:normalized.append(line.removeprefix("SUPRA_SURFACES_"))
     expected=["CONNECT","CREATE_1","FRAME_1_1","CREATE_2","FRAME_2_1","FRAME_1_2",
               "DESTROY_1_SURVIVOR_EXACT","CREATE_3","FRAME_3_1","FRAME_2_2","DISCONNECT_2","COMPLETE"]
+    if shared:
+        expected.insert(expected.index("DESTROY_1_SURVIVOR_EXACT"),"BUFFER_DESTROY_2_RETAINED")
+        if not destroyed_shared:raise ValueError("missing explicit live-window buffer destruction")
     if normalized!=expected or objects!=created or windows!=sorted(set(windows)):
         raise ValueError("incorrect canonical lifetimes")
     files={"surface-1-frame-1.ppm":1,"surface-2-frame-1.ppm":2,"surface-1-frame-2.ppm":3,
            "surface-3-frame-1.ppm":4,"surface-2-frame-2.ppm":5,"survivor-after-surface-destroy.ppm":2}
+    if shared:
+        files.update({"surface-2-frame-1.ppm":1,"survivor-after-surface-destroy.ppm":1,
+                      "survivor-after-buffer-destroy.ppm":1})
     hashes={}
     for name,n in files.items():
         data=(out/name).read_bytes()
@@ -143,6 +156,9 @@ def verify(out):
             "internal_windows":windows,"surface_id_reuse_observed":len(set(created))<3,
             "exact_rgb_pixels":len(files)*160*96,"sha256":hashes,
             "seat_multisurface_verified":False,"production_server_verified":False,"gpu_verified":False}
+    if shared:
+        from shared_shm_evidence import verify as verify_shared
+        report.update(verify_shared(trace))
     (out/"multisurface-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
     print(json.dumps(report,sort_keys=True))
 

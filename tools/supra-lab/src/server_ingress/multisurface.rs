@@ -1,11 +1,11 @@
 //! One actual connection, independent toplevel lifetimes, no seat.
 use super::{invalid,number,W,H,SIZE,BYTES};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,BufRead,Write},path::Path};
-use supra_window::{WindowId,buffers::{BufferId,Completion},cpu_content::{Format,Layout,View,ingress::XdgIngress}};
+use supra_window::{WindowId,buffers::{BufferId,Completion,Destroy},cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 
 struct Surface {
-    slot:u32,window:WindowId,phase:u8,frames:u32,buffers:BTreeMap<u32,BufferId>,
+    slot:u32,window:WindowId,phase:u8,frames:u32,last_buffer:Option<u32>,
 }
 fn placement(window:WindowId)->Placement { Placement{window,x:0,y:0,callback_eligible:true} }
 fn ppm(data:&[[u8;4]])->Vec<u8> {
@@ -20,6 +20,9 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut client=None;
     let mut live=BTreeMap::<u32,Surface>::new();
     let mut ever=BTreeSet::new();
+    let mut buffers=BTreeMap::<u32,BufferId>::new();
+    let mut destroyed=0;
+    let shared=std::env::var_os("SUPRA_SERVER_SHARED_SHM").is_some();
     let mut created=0;
     let mut disconnected=false;
     loop {
@@ -36,12 +39,31 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 assert!(result.pending_callbacks.is_empty()&&result.committed_callbacks.is_empty());
                 let expected:BTreeSet<_>=live.values().map(|a|a.window).collect();
                 assert_eq!(result.windows.into_iter().collect::<BTreeSet<_>>(),expected);
-                assert_eq!(result.buffers.len(),3);
+                assert_eq!(result.buffers.len(),if shared {2} else {3});
+                assert_eq!(result.buffers.into_iter().map(|d|match d { Destroy::Retired(b)=>b,Destroy::Deferred(_)=>panic!("unexpected in-flight buffer") }).collect::<BTreeSet<_>>(),buffers.values().copied().collect::<BTreeSet<_>>());
+                buffers.clear();
                 for window in expected { assert!(ingress.coordinator().snapshot(window).is_none()); }
                 assert!(ingress.coordinator().stacking().is_empty()&&ingress.coordinator().focus().is_none());
                 live.clear();
                 disconnected=true;
                 println!("SUPRA_SURFACES_DISCONNECT_2");
+            }
+            ["BUFFER_DESTROY","1",object]=>{
+                let c=client.ok_or_else(invalid)?;
+                let object=number(object)?;
+                let b=buffers.remove(&object).ok_or_else(invalid)?;
+                assert_eq!(ingress.destroy_buffer(c,object).unwrap(),Destroy::Retired(b));
+                destroyed+=1;
+                if shared {
+                    if let Some(s)=live.values().find(|s|s.slot==2&&s.last_buffer==Some(object)) {
+                        let frame=presenter.submit(ingress.coordinator(),&[placement(s.window)]).unwrap();
+                        let pixels=ppm(presenter.pixels(&frame.token).unwrap());
+                        assert_eq!(pixels,std::fs::read(dir.join("surface-2-frame-1.ppm"))?);
+                        assert!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap().is_empty());
+                        std::fs::write(dir.join("survivor-after-buffer-destroy.ppm"),pixels)?;
+                        println!("SUPRA_SURFACES_BUFFER_DESTROY_2_RETAINED");
+                    }
+                }
             }
             [event,"1",object,rest @ ..]=>{
                 let c=client.ok_or_else(invalid)?;
@@ -51,13 +73,12 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     let window=ingress.create_toplevel(c,object).unwrap();
                     assert!(ever.insert(window));
                     created+=1;
-                    live.insert(object,Surface{slot:created,window,phase:0,frames:0,buffers:BTreeMap::new()});
+                    live.insert(object,Surface{slot:created,window,phase:0,frames:0,last_buffer:None});
                     println!("SUPRA_SURFACES_CREATE_{created}_OBJECT_{object}_WINDOW_{window}");
                 } else if *event=="DESTROY"&&rest.is_empty() {
                     let a=live.remove(&object).ok_or_else(invalid)?;
                     assert_eq!((a.slot,a.phase,a.frames),(1,3,2));
                     assert!(ingress.destroy(c,object).unwrap().is_empty());
-                    for buffer in a.buffers.into_keys() { ingress.destroy_buffer(c,buffer).unwrap(); }
                     assert!(ingress.coordinator().snapshot(a.window).is_none());
                     assert_eq!(live.len(),1);
                     let b=live.values().next().unwrap();
@@ -84,7 +105,8 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                             let bobj=number(buffer)?;
                             let cb=u64::from(number(callback)?);
                             let b=ingress.register_buffer(c,bobj).unwrap();
-                            assert!(a.buffers.insert(bobj,b).is_none());
+                            assert!(buffers.insert(bobj,b).is_none());
+                            a.last_buffer=Some(bobj);
                             let mut bytes=vec![0;BYTES];reader.read_exact(&mut bytes)?;
                             ingress.attach(c,object,Some(b)).unwrap();
                             ingress.frame(c,object,cb).unwrap();
@@ -110,7 +132,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
         }
         writer.write_all(b"OK\n")?;writer.flush()?;
     }
-    if !disconnected||client.is_some()||created!=3||!live.is_empty() { return Err(invalid()); }
+    if !disconnected||client.is_some()||created!=3||!live.is_empty()||!buffers.is_empty()||destroyed!=if shared {3} else {2} { return Err(invalid()); }
     println!("SUPRA_SURFACES_COMPLETE");
     Ok(())
 }

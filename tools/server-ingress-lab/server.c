@@ -7,6 +7,7 @@
 #include "pointer_lab.h"
 #include "keyboard_lab.h"
 #include "seat_lab.h"
+#include "buffer_watch.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@ struct connection {
     unsigned id,created_surfaces,live_surfaces;
     struct wl_client *client;
     struct wl_list link,surfaces;
+    struct buffer_registry buffers;
     struct wl_listener disconnect;
 };
 struct app {
@@ -72,6 +74,10 @@ static void response(void) {
         check(target&&pointer_lab_send(display,target->surface,kind,a,b),"Pointer target/resource mismatch");
     }
 }
+static void buffer_retired(unsigned client,uint32_t object) {
+    printf("BUFFER_DESTROY %u %u\n",client,object);
+    fflush(stdout);response();
+}
 static void prefix(const struct app *a, const char *name) {
     printf("%s",name);
     if (multi) printf(" %u",a->owner->id);
@@ -99,6 +105,7 @@ static void disconnected(struct wl_listener *l,void *data) {
     --live_count;
     struct app *a,*next;
     wl_list_for_each(a,&c->surfaces,link) stop_watch(a);
+    buffer_registry_clear(&c->buffers);
     if (multisurface) {
         printf("DISCONNECT %u\n",c->id);fflush(stdout);response();
         check(c->created_surfaces==3&&c->live_surfaces==2,"incomplete multisurface lifecycle");
@@ -164,6 +171,7 @@ static void commit(struct wl_client *c,struct wl_resource *r) {
     wl_shm_buffer_begin_access(shm);
     memcpy(copy,wl_shm_buffer_get_data(shm),sizeof copy);
     wl_shm_buffer_end_access(shm);
+    if (multisurface) check(buffer_registry_watch(&a->owner->buffers,b),"buffer registry");
     prefix(a,"MAP");printf(" %u %u\n",wl_resource_get_id(b),wl_resource_get_id(a->callback));
     check(fwrite(copy,1,sizeof copy,stdout)==sizeof copy,"bridge write");
     fflush(stdout);response();
@@ -197,6 +205,7 @@ static void create_surface(struct wl_client *c,struct wl_resource *r,uint32_t id
         if (!owner) { wl_client_post_no_memory(c);return; }
         owner->client=c;owner->id=++created;
         wl_list_init(&owner->surfaces);
+        buffer_registry_init(&owner->buffers,owner->id,buffer_retired);
         wl_list_insert(&live_connections,&owner->link);++live_count;
         owner->disconnect.notify=disconnected;
         wl_client_add_destroy_listener(c,&owner->disconnect);
