@@ -30,12 +30,25 @@ def send(p,n,fixture_id):
         raise ValueError("Missing client frame")
 
 
+def pump_pointer(p):
+    # The fixture client waits for pixels/ack on stdin rather than running
+    # a desktop event loop. Explicitly drain pending real wire events while
+    # both surfaces are still alive, before the injected SIGKILL.
+    p.stdin.write(b"P")
+    p.stdin.flush()
+    if p.stdout.readline()!=b"PUMP\n":
+        raise ValueError("Missing pointer roundtrip")
+
+
 def run(client,out):
     with ExitStack() as stack:
         first=start(stack,client,out,1)
         send(first,1,1)
         second=start(stack,client,out,2)
         send(second,1,2)
+        if os.environ.get("SUPRA_SERVER_POINTER"):
+            pump_pointer(first)
+            pump_pointer(second)
         first.kill()
         if first.wait(timeout=5)!=-signal.SIGKILL:
             raise ValueError("First client did not terminate")
@@ -47,6 +60,8 @@ def run(client,out):
             time.sleep(0.05)
         else:
             raise ValueError("No canonical disconnect evidence")
+        if os.environ.get("SUPRA_SERVER_POINTER"):
+            pump_pointer(second)
         second.stdin.write(b"A");second.stdin.flush()
         send(second,2,3)
         second.stdin.write(b"A");second.stdin.flush()
