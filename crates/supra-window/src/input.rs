@@ -2,6 +2,7 @@
 //! owns stacking/focus and mapped size; the layout caller supplies positions
 //! in logical output coordinates. No wire authorization or input regions.
 pub mod pointer;
+pub mod keyboard;
 use crate::{Size,WindowId,cpu_content::{CpuCoordinator,Error as CoreError}};
 use std::collections::BTreeMap;
 

@@ -93,3 +93,85 @@ fn pointer_grab_multiple_buttons_and_retirement() {
     assert_eq!(pointer.unmap(b),vec![Event::Leave(b)]);
     assert!(pointer.unmap(b).is_empty());
 }
+
+#[test]
+fn keyboard_held_focus_transfer_and_live_unmap() {
+    use input::keyboard::{Event,Keyboard,Modifiers,Error as KeyError};
+    let mut i=XdgIngress::new(2048);
+    let (_,a)=mapped(&mut i,1,false);
+    let (cb,b)=mapped(&mut i,2,false);
+    let origins=[origin(a,0,0),origin(b,10,0)];
+    let mut k=Keyboard::default();
+    let normal=Modifiers::default();
+    let shift=Modifiers{depressed:1,..normal};
+    let enter=|window,keys|Event::Enter{window,keys};
+    let mods=|window,state|Event::Modifiers{window,state};
+    let key=|window,code,pressed|Event::Key{window,code,pressed};
+    // No focus: track held keys, do not emit a client key event.
+    assert!(k.key(i.coordinator(),42,true,shift).unwrap().is_empty());
+    assert_eq!(k.key(i.coordinator(),42,true,normal),Err(KeyError::UnbalancedKey));
+    i.activate_at(OUTPUT,&origins,point(1,1)).unwrap();
+    assert_eq!(k.sync(i.coordinator()),vec![enter(a,vec![42]),mods(a,shift)]);
+    assert!(k.sync(i.coordinator()).is_empty());
+    assert_eq!(k.key(i.coordinator(),30,true,shift).unwrap(),vec![key(a,30,true)]);
+    i.activate_at(OUTPUT,&origins,point(11,1)).unwrap();
+    assert_eq!(k.sync(i.coordinator()),vec![Event::Leave(a),enter(b,vec![30,42]),mods(b,shift)]);
+    assert_eq!(k.key(i.coordinator(),30,false,shift).unwrap(),vec![key(b,30,false)]);
+    assert_eq!(k.key(i.coordinator(),42,false,normal).unwrap(),vec![key(b,42,false),mods(b,normal)]);
+    i.attach(cb,1,None).unwrap();
+    i.commit(cb,1,None).unwrap();
+    assert_eq!(k.sync(i.coordinator()),vec![Event::Leave(b)]);
+    assert!(k.sync(i.coordinator()).is_empty());
+}
+
+#[test]
+fn keyboard_destroy_and_unsynchronised_focus_are_distinct_from_pointer_grab() {
+    use input::keyboard::{Event,Keyboard,Modifiers,Error as KeyError};
+    let mut i=XdgIngress::new(2048);
+    let (ca,a)=mapped(&mut i,1,false);
+    let (_,b)=mapped(&mut i,2,false);
+    let origins=[origin(a,0,0),origin(b,10,0)];
+    let mut k=Keyboard::default();
+    let normal=Modifiers::default();
+    let locked=Modifiers{locked:2,..normal};
+    i.activate_at(OUTPUT,&origins,point(1,1)).unwrap();
+    assert_eq!(k.key(i.coordinator(),30,true,normal).unwrap(),vec![
+        Event::Enter{window:a,keys:vec![]},Event::Modifiers{window:a,state:normal},
+        Event::Key{window:a,code:30,pressed:true}]);
+    i.disconnect(ca).unwrap();
+    k.retire(a);
+    assert!(k.sync(i.coordinator()).is_empty());
+    assert!(k.modifiers(i.coordinator(),locked).is_empty());
+    i.activate_at(OUTPUT,&[origin(b,10,0)],point(11,1)).unwrap();
+    // Invalid input must not even consume the pending focus transition.
+    assert_eq!(k.key(i.coordinator(),0,true,normal),Err(KeyError::InvalidCode));
+    assert_eq!(k.key(i.coordinator(),31,false,normal),Err(KeyError::UnbalancedKey));
+    assert_eq!(k.key(i.coordinator(),30,false,locked).unwrap(),vec![
+        Event::Enter{window:b,keys:vec![30]},Event::Modifiers{window:b,state:locked},
+        Event::Key{window:b,code:30,pressed:false}]);
+    assert_eq!(k.modifiers(i.coordinator(),normal),vec![Event::Modifiers{window:b,state:normal}]);
+    assert!(k.modifiers(i.coordinator(),normal).is_empty());
+}
+
+#[test]
+fn keyboard_bounds_and_modifier_state_survive_rejected_input() {
+    use input::keyboard::{Event,Keyboard,Modifiers,Error as KeyError};
+    let mut i=XdgIngress::new(2048);
+    let (_,a)=mapped(&mut i,1,false);
+    let mut k=Keyboard::default();
+    let normal=Modifiers::default();
+    for code in 1..=256 {
+        assert!(k.key(i.coordinator(),code,true,normal).unwrap().is_empty());
+    }
+    let wrong=Modifiers{group:1,..normal};
+    assert_eq!(k.key(i.coordinator(),257,true,wrong),Err(KeyError::TooManyKeys));
+    assert_eq!(k.key(i.coordinator(),768,true,wrong),Err(KeyError::InvalidCode));
+    i.activate_at(OUTPUT,&[origin(a,0,0)],point(1,1)).unwrap();
+    assert_eq!(k.sync(i.coordinator()),vec![
+        Event::Enter{window:a,keys:(1..=256).collect()},
+        Event::Modifiers{window:a,state:normal}]);
+    assert_eq!(k.key(i.coordinator(),256,false,normal).unwrap(),vec![
+        Event::Key{window:a,code:256,pressed:false}]);
+    assert_eq!(k.key(i.coordinator(),257,true,normal).unwrap(),vec![
+        Event::Key{window:a,code:257,pressed:true}]);
+}
