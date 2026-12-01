@@ -7,16 +7,17 @@ chmod 0700 "$runtime"
 server=
 weston_pid=
 mode=${2:-ingress}
-case "$mode" in ingress|integrated|lifecycle|multi|multi-host) ;; *) exit 1 ;; esac
+case "$mode" in ingress|integrated|lifecycle|multi|multi-host|pointer) ;; *) exit 1 ;; esac
 cleanup() {
     if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
     if [[ -n "$weston_pid" ]]; then kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true; fi
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
-unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT
+unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT SUPRA_SERVER_POINTER
 if [[ "$mode" = lifecycle ]]; then export SUPRA_SERVER_LIFECYCLE=1; fi
-if [[ "$mode" = multi || "$mode" = multi-host ]]; then export SUPRA_SERVER_MULTI=1; fi
+if [[ "$mode" = multi || "$mode" = multi-host || "$mode" = pointer ]]; then export SUPRA_SERVER_MULTI=1; fi
+if [[ "$mode" = pointer ]]; then export SUPRA_SERVER_POINTER=1; fi
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=supra-ingress
 protocol="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$protocol" "$runtime/xdg-shell-client-protocol.h"
@@ -24,7 +25,7 @@ wayland-scanner server-header "$protocol" "$runtime/xdg-shell-server-protocol.h"
 wayland-scanner private-code "$protocol" "$runtime/xdg-shell-protocol.c"
 cc -std=c11 -Wall -Wextra -Werror -I"$runtime" tools/nested-output-lab/client.c "$runtime/xdg-shell-protocol.c" \
     $(pkg-config --cflags --libs wayland-client) -o "$runtime/client"
-cc -std=c11 -Wall -Wextra -Werror -I"$runtime" tools/server-ingress-lab/server.c "$runtime/xdg-shell-protocol.c" \
+cc -std=c11 -Wall -Wextra -Werror -I"$runtime" tools/server-ingress-lab/server.c tools/server-ingress-lab/pointer_lab.c "$runtime/xdg-shell-protocol.c" \
     $(pkg-config --cflags --libs wayland-server) -o "$runtime/server"
 dpkg-query -W libwayland-dev wayland-protocols > "$out/versions.txt"
 if [[ "$mode" = integrated || "$mode" = multi-host ]]; then
@@ -51,7 +52,7 @@ for _ in $(seq 1 100); do
 done
 test -S "$runtime/$WAYLAND_DISPLAY"
 harness=tools/server-ingress-lab/harness.py
-if [[ "$mode" = multi || "$mode" = multi-host ]]; then harness=tools/server-ingress-lab/multi_harness.py; fi
+if [[ "$mode" = multi || "$mode" = multi-host || "$mode" = pointer ]]; then harness=tools/server-ingress-lab/multi_harness.py; fi
 timeout --kill-after=3 60 python3 "$harness" client "$runtime/client" "$out"
 wait "$server"
 server=

@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <wayland-server.h>
 #include "xdg-shell-server-protocol.h"
+#include "pointer_lab.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,14 +22,21 @@ struct app {
 };
 static struct app apps[2];
 static struct wl_display *display;
-static bool multi, remap;
+static bool multi, remap, pointer_mode;
 static unsigned created, retired;
 static void check(bool ok,const char *message) {
     if (!ok) { fprintf(stderr,"server lab: %s\n",message); exit(EXIT_FAILURE); }
 }
 static void response(void) {
-    char line[32];
-    check(fgets(line,sizeof line,stdin) && !strcmp(line,"OK\n"),"Rust ingress rejected event");
+    char line[128];
+    for (;;) {
+        check(fgets(line,sizeof line,stdin)!=NULL,"Rust ingress ended");
+        if (!strcmp(line,"OK\n")) return;
+        unsigned id;char kind;int a,b,used=0;
+        check(pointer_mode&&sscanf(line,"PTR %u %c %d %d%n",&id,&kind,&a,&b,&used)==4&&
+              !strcmp(line+used,"\n")&&id>=1&&id<=created,"Invalid trusted pointer event");
+        check(pointer_lab_send(display,apps[id-1].surface,kind,a,b),"Pointer target/resource mismatch");
+    }
 }
 static void prefix(const struct app *a, const char *name) {
     printf("%s",name);
@@ -174,11 +182,14 @@ static void bind_wm(struct wl_client *c,void *data,uint32_t version,uint32_t id)
 int main(void) {
     remap=getenv("SUPRA_SERVER_LIFECYCLE")!=NULL;
     multi=getenv("SUPRA_SERVER_MULTI")!=NULL;
+    pointer_mode=getenv("SUPRA_SERVER_POINTER")!=NULL;
+    check(!pointer_mode||multi,"Pointer requires multi-client mode");
     check(!(remap&&multi),"incompatible modes");
     display=wl_display_create();check(display!=NULL,"display");
     check(wl_display_init_shm(display)==0,"shm");
     check(wl_global_create(display,&wl_compositor_interface,1,NULL,bind_compositor)!=NULL,"compositor global");
     check(wl_global_create(display,&xdg_wm_base_interface,1,NULL,bind_wm)!=NULL,"wm global");
+    if (pointer_mode) check(pointer_lab_init(display),"pointer seat global");
     check(wl_display_add_socket(display,"supra-ingress")==0,"private socket");
     wl_display_run(display);
     check(created==(multi?2u:1u)&&(!multi||retired==2),"incomplete connection lifecycle");

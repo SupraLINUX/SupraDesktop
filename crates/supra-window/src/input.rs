@@ -1,6 +1,7 @@
 //! Trusted compositor rectangular input policy. The canonical window model
 //! owns stacking/focus and mapped size; the layout caller supplies positions
-//! in logical output coordinates. No wl_seat, grabs, regions or wire auth.
+//! in logical output coordinates. No wire authorization or input regions.
+pub mod pointer;
 use crate::{Size,WindowId,cpu_content::{CpuCoordinator,Error as CoreError}};
 use std::collections::BTreeMap;
 

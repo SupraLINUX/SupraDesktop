@@ -7,6 +7,7 @@ use supra_window::{WindowId,clients::ClientId,buffers::{BufferId,Completion},cpu
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
 
 mod scene;
+mod pointer;
 
 struct Connection {
     client:ClientId,
@@ -28,6 +29,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut ingress=XdgIngress::new(4*BYTES);
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
     let mut scene=scene::Scene::new(&ingress,dir)?;
+    let mut probe=std::env::var_os("SUPRA_SERVER_POINTER").map(|_|pointer::Probe::default());
     let mut live=BTreeMap::<u32,Connection>::new();
     let mut created=0;
     let mut first_buffer=None;
@@ -67,6 +69,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 assert_eq!(ppm(presenter.pixels(&frame.token).unwrap()),std::fs::read(dir.join("client-2-frame-1.ppm"))?);
                 assert!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap().is_empty());
                 scene.capture(&mut ingress,None,survivor.window,scene::Shot::Retired,None,dir)?;
+                if let Some(p)=&mut probe { p.retired(&ingress,a.window,survivor.window,writer)?; }
                 println!("SUPRA_MULTI_DISCONNECT_1_SURVIVOR_EXACT");
             } else {
                 assert_eq!((a.frames,a.phase),(2,4));
@@ -114,6 +117,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                             assert!(lower.is_some());
                             scene.capture(&mut ingress,lower,a.window,scene::Shot::Stacked,Some(callback),dir)?;
                             scene.capture(&mut ingress,lower,a.window,scene::Shot::Reversed,None,dir)?;
+                            if let Some(p)=&mut probe { p.both(&ingress,lower.unwrap(),a.window,writer)?; }
                         } else {
                             assert!(lower.is_none());
                             scene.capture(&mut ingress,None,a.window,scene::Shot::Updated,Some(callback),dir)?;
@@ -124,6 +128,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     println!("SUPRA_MULTI_FRAME_{id}_{}",a.frames);
                 }
                 ("UNMAP",[]) if id==2&&a.phase==2&&a.frames==2 => {
+                    if let Some(p)=&mut probe { p.unmap(a.window,writer)?; }
                     ingress.attach(a.client,a.object,None).unwrap();
                     ingress.commit(a.client,a.object,None).unwrap();
                     assert!(ingress.coordinator().snapshot(a.window).is_none());

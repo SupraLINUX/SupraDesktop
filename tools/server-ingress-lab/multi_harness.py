@@ -130,6 +130,9 @@ def verify(out):
     report.update(verify_scene(out))
     from input_evidence import verify as verify_input
     report.update(verify_input(out))
+    if os.environ.get("SUPRA_SERVER_POINTER"):
+        from pointer_evidence import verify as verify_pointer
+        report.update(verify_pointer(trace1,trace2))
     data=json.dumps(report,sort_keys=True)+"\n"
     (out/"multi-report.json").write_text(data)
     print(data,end="")

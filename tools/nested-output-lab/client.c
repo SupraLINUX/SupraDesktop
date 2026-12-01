@@ -17,6 +17,9 @@ struct app {
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct xdg_wm_base *wm;
+    struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    bool pointer_capability;
     bool configured, closed, frame;
 };
 struct image {
@@ -31,6 +34,26 @@ static void ping(void *data, struct xdg_wm_base *wm, uint32_t serial) {
     (void)data; xdg_wm_base_pong(wm, serial);
 }
 static const struct xdg_wm_base_listener wm_listener = {.ping = ping};
+static void seat_caps(void *data,struct wl_seat *seat,uint32_t caps) {
+    (void)seat;((struct app *)data)->pointer_capability=(caps&WL_SEAT_CAPABILITY_POINTER)!=0;
+}
+static const struct wl_seat_listener seat_listener={.capabilities=seat_caps};
+static void ptr_enter(void *data,struct wl_pointer *p,uint32_t serial,struct wl_surface *s,wl_fixed_t x,wl_fixed_t y) {
+    (void)data;(void)p;(void)serial;(void)s;(void)x;(void)y;
+}
+static void ptr_leave(void *data,struct wl_pointer *p,uint32_t serial,struct wl_surface *s) {
+    (void)data;(void)p;(void)serial;(void)s;
+}
+static void ptr_motion(void *data,struct wl_pointer *p,uint32_t time,wl_fixed_t x,wl_fixed_t y) {
+    (void)data;(void)p;(void)time;(void)x;(void)y;
+}
+static void ptr_button(void *data,struct wl_pointer *p,uint32_t serial,uint32_t time,uint32_t button,uint32_t state) {
+    (void)data;(void)p;(void)serial;(void)time;(void)button;(void)state;
+}
+static void ptr_axis(void *data,struct wl_pointer *p,uint32_t time,uint32_t axis,wl_fixed_t value) {
+    (void)data;(void)p;(void)time;(void)axis;(void)value;
+}
+static const struct wl_pointer_listener pointer_listener={.enter=ptr_enter,.leave=ptr_leave,.motion=ptr_motion,.button=ptr_button,.axis=ptr_axis};
 static void global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
     struct app *a = data;
     (void)version;
@@ -38,7 +61,10 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
         a->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
     else if (!strcmp(interface, "wl_shm") && !a->shm)
         a->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
-    else if (!strcmp(interface, "xdg_wm_base") && !a->wm) {
+    else if (!strcmp(interface,"wl_seat") && !a->seat && getenv("SUPRA_SERVER_POINTER")) {
+        a->seat=wl_registry_bind(registry,name,&wl_seat_interface,1);
+        wl_seat_add_listener(a->seat,&seat_listener,a);
+    } else if (!strcmp(interface, "xdg_wm_base") && !a->wm) {
         a->wm = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(a->wm, &wm_listener, a);
     }
@@ -107,6 +133,12 @@ int main(void) {
     struct wl_registry *registry = wl_display_get_registry(a.display);
     wl_registry_add_listener(registry, &registry_listener, &a);
     check(wl_display_roundtrip(a.display) >= 0 && a.compositor && a.shm && a.wm, "Missing globals");
+    if (getenv("SUPRA_SERVER_POINTER")) {
+        check(a.seat && wl_display_roundtrip(a.display)>=0 && a.pointer_capability,"Missing private pointer seat");
+        a.pointer=wl_seat_get_pointer(a.seat);
+        check(a.pointer!=NULL,"Missing pointer");
+        wl_pointer_add_listener(a.pointer,&pointer_listener,&a);
+    }
     struct wl_surface *surface = wl_compositor_create_surface(a.compositor);
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(a.wm, surface);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
@@ -134,7 +166,13 @@ int main(void) {
         printf("FRAME %u\n", n+1); fflush(stdout);
         /* Hold the mapped frame until parent acknowledges; in the readback
          * job the independent host capture must finish before this byte. */
-        check(fgetc(stdin) == 'A', "Missing renderer frame acknowledgment");
+        int command=fgetc(stdin);
+        while (command=='P' && a.pointer) {
+            check(wl_display_roundtrip(a.display)>=0,"Pointer roundtrip failed");
+            puts("PUMP");fflush(stdout);
+            command=fgetc(stdin);
+        }
+        check(command == 'A', "Missing renderer frame acknowledgment");
         if (remap && n == 0) {
             while (!image->released) pump(&a);
             wl_surface_attach(surface, NULL, 0, 0);
@@ -162,6 +200,8 @@ int main(void) {
     xdg_wm_base_destroy(a.wm);
     wl_shm_destroy(a.shm);
     wl_compositor_destroy(a.compositor);
+    if (a.pointer) wl_pointer_destroy(a.pointer);
+    if (a.seat) wl_seat_destroy(a.seat);
     wl_registry_destroy(registry);
     check(wl_display_roundtrip(a.display) >= 0, "Final protocol roundtrip failed");
     wl_display_disconnect(a.display);
