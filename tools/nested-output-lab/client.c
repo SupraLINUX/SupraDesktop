@@ -189,6 +189,8 @@ int main(void) {
     for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
         while (!images[n].released) pump(&a);
     }
+    // Drain leave on the still-live pointer/surface before destroying proxies.
+    if (a.pointer) check(wl_display_roundtrip(a.display)>=0,"Pointer unmap roundtrip failed");
     printf("RELEASE %u\n",frames); fflush(stdout);
     for (unsigned n = 0; n < (remap ? 1u : frames); ++n) {
         wl_buffer_destroy(images[n].buffer);

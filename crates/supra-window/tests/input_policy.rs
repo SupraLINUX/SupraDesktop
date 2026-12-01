@@ -60,3 +60,36 @@ fn transformed_size_half_open_and_extreme_positions() {
     assert_eq!(input::hit_test(i.coordinator(),Size{width:0,height:1},&origins,point(0,0)),Err(Error::InvalidOutput));
     assert_eq!(input::hit_test(i.coordinator(),OUTPUT,&[origin(a,0,0),origin(a,1,1)],point(0,0)),Err(Error::InvalidLayout));
 }
+
+#[test]
+fn pointer_grab_multiple_buttons_and_retirement() {
+    use input::pointer::{Event,Pointer};
+    let mut i=XdgIngress::new(2048);
+    let (ca,a)=mapped(&mut i,1,false);
+    let (_,b)=mapped(&mut i,2,false);
+    let origins=[origin(a,0,0),origin(b,10,0)];
+    let mut pointer=Pointer::default();
+    let hit=|window,x,y|Hit{window,local:point(x,y)};
+    let button=|window,code,pressed|Event::Button{window,code,pressed};
+    let c=i.coordinator();
+    assert!(pointer.button(c,OUTPUT,&origins,272,true).is_err());
+    assert_eq!(pointer.motion(c,OUTPUT,&origins,point(1,2)).unwrap(),vec![Event::Enter(hit(a,1,2))]);
+    assert_eq!(pointer.button(c,OUTPUT,&origins,272,true).unwrap(),vec![button(a,272,true)]);
+    assert!(pointer.button(c,OUTPUT,&origins,272,true).is_err());
+    assert_eq!(pointer.button(c,OUTPUT,&origins,273,true).unwrap(),vec![button(a,273,true)]);
+    assert_eq!(pointer.motion(c,OUTPUT,&origins,point(11,3)).unwrap(),vec![Event::Motion(hit(a,11,3))]);
+    assert_eq!(pointer.button(c,OUTPUT,&origins,272,false).unwrap(),vec![button(a,272,false)]);
+    assert_eq!(pointer.button(c,OUTPUT,&origins,273,false).unwrap(),vec![
+        button(a,273,false),Event::Leave(a),Event::Enter(hit(b,1,3))]);
+    assert!(pointer.button(c,OUTPUT,&origins,273,false).is_err());
+    assert_eq!(pointer.motion(c,OUTPUT,&origins,point(2,2)).unwrap(),vec![Event::Leave(b),Event::Enter(hit(a,2,2))]);
+    assert_eq!(pointer.button(c,OUTPUT,&origins,272,true).unwrap(),vec![button(a,272,true)]);
+    i.disconnect(ca).unwrap();
+    pointer.retire(a);
+    let remaining=[origin(b,10,0)];
+    let c=i.coordinator();
+    assert!(pointer.motion(c,OUTPUT,&remaining,point(11,3)).unwrap().is_empty());
+    assert_eq!(pointer.button(c,OUTPUT,&remaining,272,false).unwrap(),vec![Event::Enter(hit(b,1,3))]);
+    assert_eq!(pointer.unmap(b),vec![Event::Leave(b)]);
+    assert!(pointer.unmap(b).is_empty());
+}
