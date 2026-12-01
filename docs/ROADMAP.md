@@ -96,3 +96,5 @@ M02 bounded seat reconnect VERIFIED at c9c8e14 ([46646013028](https://github.com
 M02 bounded multi-toplevel connection subgate VERIFIED at 02322a1 (job 142666983466 in [46654443717](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46654443717)); one client, three toplevel lifetimes, independent retirement and final disconnect of both survivors, 92160 exact pixels. At observation integrated regression still running. Seat with multiple surfaces and shared buffer lifetime remain NOT_RUN. No M02 completion claim.
 
 M02 all eleven previous ingress modes PASS at 02322a1; shared SHM backing + actual buffer destruction subgate IMPLEMENTED pending CI. No M02 completion claim.
+
+M02 shared backing and used-resource destruction gate VERIFIED at 6d29a93 (job 142697415765 in [46663031758](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46663031758)); 107520 exact RGB pixels; real mapped window survives released buffer destruction and another window's retirement. Full matrix pending at observation. Multi-surface seat and asynchronous/GPU backing remain NOT_RUN; no milestone completion claim.
