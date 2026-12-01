@@ -102,3 +102,5 @@ M02 shared backing and used-resource destruction gate VERIFIED at 6d29a93 (job 1
 M02 all twelve prior ingress modes PASS at 6d29a93; surface-scoped seat subgate IMPLEMENTED pending CI. No M02 completion claim.
 
 M02 all thirteen real ingress modes PASS at 48ac75b, including same-client multi-surface seat (35 events, 92160 exact pixels). Experimental generic asynchronous backing leases IMPLEMENTED pending Rust CI; not yet connected to real ingress or GPU. No M02 completion claim.
+
+M02 standalone generic lease gate PASS at 7d3c2cc (four tests, geometry 142764699493 and all thirteen real ingress modes). Canonical async logical commit adapter IMPLEMENTED pending CI. Actual Wayland import and device fences NOT_RUN. No milestone completion claim.

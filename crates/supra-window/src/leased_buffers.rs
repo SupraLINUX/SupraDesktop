@@ -36,78 +36,99 @@ impl<T> Lease<T> {
     pub fn backing(&self)->&T { &self.backing }
 }
 
-/// Holds backing even after the protocol object or connection disappears.
-/// The ledger is authoritative for use counts and retirement dispositions.
-/// Capacity is by number of resources/uses; byte, plane, and device budgets
-/// belong to an import adapter, not this module.
-pub struct LeasedBuffers<T> {
-    ledger:Buffers,
+/// Shared backing ownership mechanism. The caller's authoritative ledger
+/// supplies the stable IDs, validated use token and retirement disposition.
+/// No second ledger is needed by an adapter around Coordinator.
+pub(crate) struct BackingStore<T> {
     backing:BTreeMap<BufferId,Arc<T>>,
     identity:Arc<()>,
     max_buffers:usize,
     max_uses:usize,
     active_uses:usize,
 }
-impl<T> LeasedBuffers<T> {
-    pub fn new(max_buffers:usize,max_uses:usize)->Self {
-        Self {ledger:Buffers::default(),backing:BTreeMap::new(),identity:Arc::new(()),
-              max_buffers,max_uses,active_uses:0}
+impl<T> BackingStore<T> {
+    pub(crate) fn new(max_buffers:usize,max_uses:usize)->Self {
+        Self {backing:BTreeMap::new(),identity:Arc::new(()),max_buffers,max_uses,active_uses:0}
     }
-    pub fn retained_buffers(&self)->usize { self.backing.len() }
-    pub fn active_uses(&self)->usize { self.active_uses }
-
-    pub fn register(&mut self,client:ClientId,object:u32,backing:T)->Result<BufferId,Error> {
+    pub(crate) fn retained_buffers(&self)->usize { self.backing.len() }
+    pub(crate) fn active_uses(&self)->usize { self.active_uses }
+    pub(crate) fn check_capacity(&self)->Result<(),Error> {
         if self.backing.len()>=self.max_buffers { return Err(Error::BufferCapacity); }
-        let id=self.ledger.register(client,object)?;
-        self.backing.insert(id,Arc::new(backing));
-        Ok(id)
+        Ok(())
     }
-
-    /// Stable attachment identity, not a potentially recycled object number.
-    /// Call only for an actual committed consumer, not a pending attachment.
-    pub fn begin(&mut self,client:ClientId,id:BufferId)->Result<Lease<T>,Error> {
+    pub(crate) fn insert(&mut self,id:BufferId,backing:T) {
+        assert!(self.backing.insert(id,Arc::new(backing)).is_none());
+    }
+    // All fallible admission checks precede the logical commit. The adapter
+    // retains an exclusive borrow across preparation and token creation.
+    pub(crate) fn prepare(&self,id:BufferId)->Result<Arc<T>,Error> {
         if self.active_uses>=self.max_uses { return Err(Error::UseCapacity); }
-        let backing=self.backing.get(&id).ok_or(LedgerError::UnknownBuffer)?;
-        let token=self.ledger.begin_use_id(client,id)?;
-        self.active_uses+=1;
-        Ok(Lease{registry:Arc::clone(&self.identity),token,buffer:id,backing:Arc::clone(backing)})
+        Ok(Arc::clone(self.backing.get(&id).ok_or(LedgerError::UnknownBuffer)?))
     }
-
-    /// Only a completion from this registry can consume a use. On rejection,
-    /// the obligation is returned intact, not silently dropped or completed.
-    pub fn complete(&mut self,lease:Lease<T>)->Result<Completion,(Error,Lease<T>)> {
-        if !Arc::ptr_eq(&self.identity,&lease.registry) {
-            return Err((Error::ForeignLease,lease));
-        }
-        let disposition=match self.ledger.complete(lease.token) {
-            Ok(value)=>value,
-            Err(error)=>return Err((error.into(),lease)),
-        };
+    pub(crate) fn issue(&mut self,id:BufferId,token:UseId,backing:Arc<T>)->Lease<T> {
+        self.active_uses+=1;
+        Lease{registry:Arc::clone(&self.identity),token,buffer:id,backing}
+    }
+    pub(crate) fn token(&self,lease:&Lease<T>)->Result<UseId,Error> {
+        if !Arc::ptr_eq(&self.identity,&lease.registry) { return Err(Error::ForeignLease); }
+        Ok(lease.token)
+    }
+    pub(crate) fn finish(&mut self,lease:Lease<T>,disposition:Completion) {
         self.active_uses-=1;
-        // Drop consumer ownership before publishing a release/retirement
-        // disposition to the serialized transport.
+        // Drop consumer ownership before making disposition observable.
         drop(lease);
         if let Completion::Retired{buffer}=disposition {
             self.backing.remove(&buffer).expect("retired backing");
         }
-        Ok(disposition)
     }
-
-    fn retire(&mut self,disposition:Destroy) {
+    pub(crate) fn retire(&mut self,disposition:Destroy) {
         if let Destroy::Retired(id)=disposition {
             self.backing.remove(&id).expect("idle backing");
         }
     }
+}
 
-    pub fn destroy(&mut self,client:ClientId,object:u32)->Result<Destroy,Error> {
-        let disposition=self.ledger.destroy(client,object)?;
-        self.retire(disposition);
+/// Standalone ledger adapter, with the same backing ownership implementation
+/// as the serialized commit adapter. Transport validates client liveness.
+pub struct LeasedBuffers<T> {
+    ledger:Buffers,
+    store:BackingStore<T>,
+}
+impl<T> LeasedBuffers<T> {
+    pub fn new(max_buffers:usize,max_uses:usize)->Self {
+        Self {ledger:Buffers::default(),store:BackingStore::new(max_buffers,max_uses)}
+    }
+    pub fn retained_buffers(&self)->usize { self.store.retained_buffers() }
+    pub fn active_uses(&self)->usize { self.store.active_uses() }
+    pub fn register(&mut self,client:ClientId,object:u32,backing:T)->Result<BufferId,Error> {
+        self.store.check_capacity()?;
+        let id=self.ledger.register(client,object)?;
+        self.store.insert(id,backing);
+        Ok(id)
+    }
+    pub fn begin(&mut self,client:ClientId,id:BufferId)->Result<Lease<T>,Error> {
+        let backing=self.store.prepare(id)?;
+        let token=self.ledger.begin_use_id(client,id)?;
+        Ok(self.store.issue(id,token,backing))
+    }
+    pub fn complete(&mut self,lease:Lease<T>)->Result<Completion,(Error,Lease<T>)> {
+        let token=match self.store.token(&lease) {
+            Ok(value)=>value,Err(error)=>return Err((error,lease)),
+        };
+        let disposition=match self.ledger.complete(token) {
+            Ok(value)=>value,Err(error)=>return Err((error.into(),lease)),
+        };
+        self.store.finish(lease,disposition);
         Ok(disposition)
     }
-
+    pub fn destroy(&mut self,client:ClientId,object:u32)->Result<Destroy,Error> {
+        let disposition=self.ledger.destroy(client,object)?;
+        self.store.retire(disposition);
+        Ok(disposition)
+    }
     pub fn disconnect(&mut self,client:ClientId)->Result<Vec<Destroy>,Error> {
         let dispositions=self.ledger.disconnect(client)?;
-        for &disposition in &dispositions { self.retire(disposition); }
+        for &disposition in &dispositions { self.store.retire(disposition); }
         Ok(dispositions)
     }
 }
