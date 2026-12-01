@@ -3,13 +3,14 @@ from contextlib import ExitStack
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import signal
 import sys
 import time
 
 from harness import fixture
-from multi_harness import start, send, trace_first_frame
+from multi_harness import start, send, trace_first_frame, pump_input
 
 
 def retired(out, n, count):
@@ -42,9 +43,15 @@ def run(client,out):
         for n in (1,2,3):
             clients[n]=start(stack,client,out,n)
             send(clients[n],1,n)
+        combined=bool(os.environ.get("SUPRA_SERVER_RECONNECT_SEAT"))
+        if combined:
+            for n in (1,2,3): pump_input(clients[n])
         kill(clients[1]);retired(out,1,2)
+        if combined: pump_input(clients[2])
         clients[4]=start(stack,client,out,4)
         send(clients[4],1,4)
+        if combined:
+            for n in (2,3,4): pump_input(clients[n])
         kill(clients[3]);retired(out,3,2)
         finish(clients[2],5);retired(out,2,1)
         finish(clients[4],6);retired(out,4,0)
@@ -100,6 +107,9 @@ def verify(out):
             "survivor_redraws_verified":5,"exact_rgb_pixels":len(files)*160*96,
             "sha256":hashes,"production_server_verified":False,
             "seat_reconnect_verified":False,"hostile_client_isolation_verified":False}
+    if os.environ.get("SUPRA_SERVER_RECONNECT_SEAT"):
+        from reconnect_seat_evidence import verify as verify_seat
+        report.update(verify_seat(traces))
     (out/"reconnect-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
     print(json.dumps(report,sort_keys=True))
 

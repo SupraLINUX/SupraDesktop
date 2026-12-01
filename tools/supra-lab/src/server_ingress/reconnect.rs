@@ -4,6 +4,7 @@ use super::{invalid,number,W,H,SIZE,BYTES};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,BufRead,Write},path::Path};
 use supra_window::{WindowId,clients::ClientId,buffers::{BufferId,Completion},cpu_content::{Format,Layout,View,ingress::XdgIngress}};
 use supra_render_cpu::presentation::{CpuPresentation,Placement};
+mod seat;
 
 struct Connection {
     client:ClientId,object:u32,window:WindowId,phase:u8,frames:u32,
@@ -14,6 +15,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut ingress=XdgIngress::new(8*BYTES);
     let mut presenter=CpuPresentation::new(ingress.coordinator(),W,H,(W*H) as usize).unwrap();
     let mut live=BTreeMap::<u32,Connection>::new();
+    let mut probe=std::env::var_os("SUPRA_SERVER_RECONNECT_SEAT").map(|_|seat::Probe::default());
     let mut all_windows=BTreeSet::new();
     let mut all_clients=BTreeSet::new();
     let mut created=0;
@@ -52,6 +54,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 assert!(ingress.coordinator().snapshot(a.window).is_none());
                 assert_ne!(ingress.coordinator().focus(),Some(a.window));
                 assert!(retired.insert(id));
+                if let Some(p)=&mut probe { p.retired(&mut ingress,&live,id,a.window,writer)?; }
                 for (&sid,s) in &live {
                     assert_eq!((s.phase,s.frames),(2,1));
                     let frame=presenter.submit(ingress.coordinator(),&[placement(s.window)]).unwrap();
@@ -107,6 +110,13 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     }
                     _=>return Err(invalid()),
                 }
+            }
+        }
+        if let Some(p)=&mut probe {
+            match *event {
+                "MAP" if live[&id].frames==1 => p.mapped(&mut ingress,&live,id,writer)?,
+                "UNMAP" => p.unmapped(&ingress,&live,id,writer)?,
+                _=>{},
             }
         }
         writer.write_all(b"OK\n")?;

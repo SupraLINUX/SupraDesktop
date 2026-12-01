@@ -1,6 +1,7 @@
 /* Private controlled wl_keyboard v1 transport. No device access. */
 #define _GNU_SOURCE
 #include "keyboard_lab.h"
+#include "device_registry.h"
 #include <xkbcommon/xkbcommon.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -11,11 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static struct wl_resource *slots[2];
-
-static void destroyed(struct wl_resource *resource) {
-    for (unsigned i=0;i<2;i++) if (slots[i]==resource) slots[i]=NULL;
-}
+static struct device_registry keyboards;
 
 static int keymap_fd(uint32_t *size) {
     struct xkb_context *ctx=xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES|XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
@@ -54,21 +51,13 @@ static int keymap_fd(uint32_t *size) {
 }
 
 void keyboard_lab_get(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
-    unsigned free_slot=2;
-    for (unsigned i=0;i<2;i++) {
-        if (slots[i]&&wl_resource_get_client(slots[i])==client) {
-            wl_resource_post_error(seat,0,"One keyboard per controlled client");return;
-        }
-        if (!slots[i]) free_slot=i;
-    }
-    if (free_slot==2) { wl_resource_post_error(seat,0,"Lab keyboard capacity");return; }
+    if (!device_admit(&keyboards,client,seat)) return;
     uint32_t size=0;
     int fd=keymap_fd(&size);
     if (fd<0) { wl_resource_post_error(seat,0,"Lab keymap unavailable");return; }
     struct wl_resource *k=wl_resource_create(client,&wl_keyboard_interface,1,id);
     if (!k) { close(fd);wl_client_post_no_memory(client);return; }
-    slots[free_slot]=k;
-    wl_resource_set_implementation(k,NULL,NULL,destroyed);
+    if (!device_register(&keyboards,k,NULL)) { close(fd);return; }
     wl_keyboard_send_keymap(k,WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,fd,size);
     close(fd);
 }
@@ -89,8 +78,7 @@ static bool numbers(const char *p,uint32_t *values,size_t *count) {
 }
 bool keyboard_lab_send(struct wl_display *display,struct wl_resource *surface,char kind,const char *args) {
     if (!surface) return false;
-    struct wl_resource *k=NULL;
-    for (unsigned i=0;i<2;i++) if (slots[i]&&wl_resource_get_client(slots[i])==wl_resource_get_client(surface)) k=slots[i];
+    struct wl_resource *k=device_find(&keyboards,wl_resource_get_client(surface));
     if (!k) return false;
     uint32_t values[256];size_t n;
     if (!numbers(args,values,&n)) return false;

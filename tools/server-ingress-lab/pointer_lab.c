@@ -2,37 +2,25 @@
  * the trusted Rust bridge; no client-provided target or injection API. */
 #define _GNU_SOURCE
 #include "pointer_lab.h"
+#include "device_registry.h"
 #include <stdint.h>
 #include <time.h>
 
-static struct { struct wl_resource *pointer; } slots[2];
-
-static void pointer_destroyed(struct wl_resource *resource) {
-    for (unsigned i=0;i<2;i++) if (slots[i].pointer==resource) slots[i].pointer=NULL;
-}
+static struct device_registry pointers;
 static void cursor(struct wl_client *c,struct wl_resource *p,uint32_t serial,struct wl_resource *s,int32_t x,int32_t y) {
     (void)c;(void)serial;(void)x;(void)y;
     if (s) wl_resource_post_error(p,WL_POINTER_ERROR_ROLE,"Cursor surfaces outside this lab");
 }
 static const struct wl_pointer_interface pointer_impl={.set_cursor=cursor};
 void pointer_lab_get(struct wl_client *client,struct wl_resource *seat,uint32_t id) {
-    unsigned free_slot=2;
-    for (unsigned i=0;i<2;i++) {
-        if (slots[i].pointer && wl_resource_get_client(slots[i].pointer)==client) {
-            wl_resource_post_error(seat,0,"One pointer per controlled client");return;
-        }
-        if (!slots[i].pointer) free_slot=i;
-    }
-    if (free_slot==2) { wl_resource_post_error(seat,0,"Lab pointer capacity");return; }
+    if (!device_admit(&pointers,client,seat)) return;
     struct wl_resource *p=wl_resource_create(client,&wl_pointer_interface,1,id);
     if (!p) { wl_client_post_no_memory(client);return; }
-    slots[free_slot].pointer=p;
-    wl_resource_set_implementation(p,&pointer_impl,NULL,pointer_destroyed);
+    (void)device_register(&pointers,p,&pointer_impl);
 }
 bool pointer_lab_send(struct wl_display *display,struct wl_resource *surface,char kind,int a,int b) {
     if (!surface) return false;
-    struct wl_resource *p=NULL;
-    for (unsigned i=0;i<2;i++) if (slots[i].pointer && wl_resource_get_client(slots[i].pointer)==wl_resource_get_client(surface)) p=slots[i].pointer;
+    struct wl_resource *p=device_find(&pointers,wl_resource_get_client(surface));
     if (!p) return false;
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC,&ts)!=0) return false;

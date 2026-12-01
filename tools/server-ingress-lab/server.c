@@ -218,7 +218,7 @@ int main(void) {
     keyboard_mode=getenv("SUPRA_SERVER_KEYBOARD")!=NULL;
     check(!(pointer_mode||keyboard_mode)||multi,"Input requires multi-client mode");
     reconnect=getenv("SUPRA_SERVER_RECONNECT")!=NULL;
-    check(!reconnect||(multi&&!pointer_mode&&!keyboard_mode),"reconnect lab uses surface resources only");
+    check(!reconnect||(multi&&((!pointer_mode&&!keyboard_mode)||(pointer_mode&&keyboard_mode&&getenv("SUPRA_SERVER_RECONNECT_SEAT")))),"invalid reconnect capability fixture");
     check(!(remap&&multi),"incompatible modes");
     wl_list_init(&live_apps);
     display=wl_display_create();check(display!=NULL,"display");
