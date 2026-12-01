@@ -100,3 +100,5 @@ M02 all eleven previous ingress modes PASS at 02322a1; shared SHM backing + actu
 M02 shared backing and used-resource destruction gate VERIFIED at 6d29a93 (job 142697415765 in [46663031758](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46663031758)); 107520 exact RGB pixels; real mapped window survives released buffer destruction and another window's retirement. Full matrix pending at observation. Multi-surface seat and asynchronous/GPU backing remain NOT_RUN; no milestone completion claim.
 
 M02 all twelve prior ingress modes PASS at 6d29a93; surface-scoped seat subgate IMPLEMENTED pending CI. No M02 completion claim.
+
+M02 all thirteen real ingress modes PASS at 48ac75b, including same-client multi-surface seat (35 events, 92160 exact pixels). Experimental generic asynchronous backing leases IMPLEMENTED pending Rust CI; not yet connected to real ingress or GPU. No M02 completion claim.

@@ -2,6 +2,7 @@
 //! Not a Wayland protocol implementation: backend must translate configure
 //! serials, buffer commits, input authorization and disconnect semantics.
 pub mod buffers;
+pub mod leased_buffers;
 pub mod clients;
 pub mod commit;
 pub mod cpu_content;
