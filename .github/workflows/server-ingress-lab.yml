@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer, keyboard, seat]
+        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer, keyboard, seat, reconnect]
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
