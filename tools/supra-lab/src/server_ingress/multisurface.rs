@@ -1,4 +1,5 @@
-//! One actual connection, independent toplevel lifetimes, no seat.
+//! One actual connection, independent toplevel and optional seat lifetimes.
+mod seat;
 use super::{invalid,number,W,H,SIZE,BYTES};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,BufRead,Write},path::Path};
 use supra_window::{WindowId,buffers::{BufferId,Completion,Destroy},cpu_content::{Format,Layout,View,ingress::XdgIngress}};
@@ -23,6 +24,8 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut buffers=BTreeMap::<u32,BufferId>::new();
     let mut destroyed=0;
     let shared=std::env::var_os("SUPRA_SERVER_SHARED_SHM").is_some();
+    let mut probe=std::env::var_os("SUPRA_SERVER_MULTISURFACE_SEAT").map(|_|seat::Probe::default());
+    assert!(!(shared&&probe.is_some()));
     let mut created=0;
     let mut disconnected=false;
     loop {
@@ -36,6 +39,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
             }
             ["DISCONNECT","1"] if created==3&&live.len()==2=>{
                 let result=ingress.disconnect(client.take().ok_or_else(invalid)?).unwrap();
+                if let Some(p)=&mut probe { p.disconnected(&ingress,&live); }
                 assert!(result.pending_callbacks.is_empty()&&result.committed_callbacks.is_empty());
                 let expected:BTreeSet<_>=live.values().map(|a|a.window).collect();
                 assert_eq!(result.windows.into_iter().collect::<BTreeSet<_>>(),expected);
@@ -79,6 +83,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     let a=live.remove(&object).ok_or_else(invalid)?;
                     assert_eq!((a.slot,a.phase,a.frames),(1,3,2));
                     assert!(ingress.destroy(c,object).unwrap().is_empty());
+                    if let Some(p)=&mut probe { p.retired(a.window); }
                     assert!(ingress.coordinator().snapshot(a.window).is_none());
                     assert_eq!(live.len(),1);
                     let b=live.values().next().unwrap();
@@ -117,12 +122,15 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                             std::fs::write(dir.join(format!("surface-{}-frame-{}.ppm",a.slot,a.frames)),ppm(presenter.pixels(&frame.token).unwrap()))?;
                             assert_eq!(presenter.complete_ingress(&mut ingress,&frame.token).unwrap(),vec![(a.window,vec![cb])]);
                             println!("SUPRA_SURFACES_FRAME_{}_{}",a.slot,a.frames);
+                            let (slot,frames)=(a.slot,a.frames);
+                            if let Some(p)=&mut probe { p.mapped(&mut ingress,&live,slot,frames,writer)?; }
                         }
                         ("UNMAP",[]) if a.slot==1&&a.phase==2&&a.frames==2=>{
                             ingress.attach(c,object,None).unwrap();
                             ingress.commit(c,object,None).unwrap();
                             assert!(ingress.coordinator().snapshot(a.window).is_none());
                             a.phase=3;
+                            if let Some(p)=&mut probe { p.unmapped(&mut ingress,&live,object,writer)?; }
                         }
                         _=>return Err(invalid()),
                     }

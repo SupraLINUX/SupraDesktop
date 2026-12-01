@@ -159,6 +159,9 @@ def verify(out):
     if shared:
         from shared_shm_evidence import verify as verify_shared
         report.update(verify_shared(trace))
+    if os.environ.get("SUPRA_SERVER_MULTISURFACE_SEAT"):
+        from multisurface_seat_evidence import verify as verify_seat
+        report.update(verify_seat(trace,created))
     (out/"multisurface-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
     print(json.dumps(report,sort_keys=True))
 

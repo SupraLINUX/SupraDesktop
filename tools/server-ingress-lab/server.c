@@ -53,6 +53,15 @@ static struct app *find_app(unsigned id) {
     }
     return NULL;
 }
+static struct app *find_surface(unsigned id,uint32_t object) {
+    struct connection *c;
+    wl_list_for_each(c,&live_connections,link) {
+        if (c->id!=id) continue;
+        struct app *a;
+        wl_list_for_each(a,&c->surfaces,link) if (a->object==object) return a;
+    }
+    return NULL;
+}
 static void check(bool ok,const char *message) {
     if (!ok) { fprintf(stderr,"server lab: %s\n",message); exit(EXIT_FAILURE); }
 }
@@ -62,6 +71,19 @@ static void response(void) {
         check(fgets(line,sizeof line,stdin)!=NULL,"Rust ingress ended");
         if (!strcmp(line,"OK\n")) return;
         unsigned id;char kind;int a,b,used=0;
+        if (multisurface) {
+            unsigned object;
+            if (keyboard_mode&&sscanf(line,"SKEY %u %u %c%n",&id,&object,&kind,&used)==3) {
+                struct app *target=find_surface(id,object);
+                check(target&&keyboard_lab_send(display,target->surface,kind,line+used),"Surface keyboard target mismatch");
+            } else {
+                check(pointer_mode&&sscanf(line,"SPTR %u %u %c %d %d%n",&id,&object,&kind,&a,&b,&used)==5&&
+                      !strcmp(line+used,"\n"),"Invalid trusted surface pointer event");
+                struct app *target=find_surface(id,object);
+                check(target&&pointer_lab_send(display,target->surface,kind,a,b),"Surface pointer target mismatch");
+            }
+            continue;
+        }
         if (keyboard_mode&&sscanf(line,"KEY %u %c%n",&id,&kind,&used)==2) {
             struct app *target=find_app(id);
             check(target&&keyboard_lab_send(display,target->surface,kind,line+used),
@@ -269,12 +291,14 @@ int main(void) {
     multi=getenv("SUPRA_SERVER_MULTI")!=NULL;
     pointer_mode=getenv("SUPRA_SERVER_POINTER")!=NULL;
     keyboard_mode=getenv("SUPRA_SERVER_KEYBOARD")!=NULL;
-    check(!(pointer_mode||keyboard_mode)||multi,"Input requires multi-client mode");
+    multisurface=getenv("SUPRA_SERVER_MULTISURFACE")!=NULL;
+    bool surface_seat=getenv("SUPRA_SERVER_MULTISURFACE_SEAT")!=NULL;
+    check(!(pointer_mode||keyboard_mode)||multi||(multisurface&&surface_seat),"Input requires a controlled seat mode");
     reconnect=getenv("SUPRA_SERVER_RECONNECT")!=NULL;
     check(!reconnect||(multi&&((!pointer_mode&&!keyboard_mode)||(pointer_mode&&keyboard_mode&&getenv("SUPRA_SERVER_RECONNECT_SEAT")))),"invalid reconnect capability fixture");
     check(!(remap&&multi),"incompatible modes");
-    multisurface=getenv("SUPRA_SERVER_MULTISURFACE")!=NULL;
-    check(!multisurface||(!multi&&!remap&&!reconnect&&!pointer_mode&&!keyboard_mode),"incompatible multisurface fixture");
+    check(!surface_seat||(multisurface&&pointer_mode&&keyboard_mode),"invalid surface seat fixture");
+    check(!multisurface||(!multi&&!remap&&!reconnect&&((!pointer_mode&&!keyboard_mode)||surface_seat)),"incompatible multisurface fixture");
     wl_list_init(&live_connections);
     display=wl_display_create();check(display!=NULL,"display");
     check(wl_display_init_shm(display)==0,"shm");

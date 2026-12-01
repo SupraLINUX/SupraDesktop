@@ -155,6 +155,8 @@ static void lab_draw_prepared(struct app *a,struct lab_window *w,unsigned slot) 
     wl_surface_damage(w->surface,0,0,WIDTH,HEIGHT);
     wl_surface_commit(w->surface);
     while (!w->state.frame) pump(a,&w->state);
+    if (getenv("SUPRA_SERVER_MULTISURFACE_SEAT"))
+        check(wl_display_roundtrip(a->display)>=0,"surface input drain");
     printf("SURFACE %u FRAME %u\n",slot,++w->frames);fflush(stdout);
 }
 static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
@@ -184,6 +186,8 @@ static void lab_close(struct app *a,struct lab_window *w) {
     check(w->frames==2,"incomplete surface frames");
     wl_surface_attach(w->surface,NULL,0,0);
     wl_surface_commit(w->surface);
+    if (getenv("SUPRA_SERVER_MULTISURFACE_SEAT"))
+        check(wl_display_roundtrip(a->display)>=0,"unmap input drain before role destruction");
     for (unsigned n=0;n<w->frames;++n) {
         while (!w->images[n].released) pump(a,&w->state);
         wl_buffer_destroy(w->images[n].buffer);
