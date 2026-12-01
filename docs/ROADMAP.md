@@ -92,3 +92,5 @@ M02 combined private seat v1 subgate VERIFIED at 9a208e3 ([46634660787](https://
 M02 dynamic surface connection subgate VERIFIED at 36a035a ([46644884355](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46644884355)), three concurrent/four total real connections, repeated protocol IDs and distinct canonical windows. Seat resource replacement gate IMPLEMENTED pending CI. No M02 completion claim.
 
 M02 bounded seat reconnect VERIFIED at c9c8e14 ([46646013028](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46646013028)); all ten modes PASS, 22 input events, 168960 exact pixels. Multi-toplevel connection subgate IMPLEMENTED, validation pending. No milestone completion claimed.
+
+M02 bounded multi-toplevel connection subgate VERIFIED at 02322a1 (job 142666983466 in [46654443717](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46654443717)); one client, three toplevel lifetimes, independent retirement and final disconnect of both survivors, 92160 exact pixels. At observation integrated regression still running. Seat with multiple surfaces and shared buffer lifetime remain NOT_RUN. No M02 completion claim.
