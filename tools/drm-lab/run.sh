@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 out=$(realpath -m "$1")
 mkdir -p "$out"
+mode=${2:-capability}
+case "$mode" in capability|dmabuf) ;; *) exit 1;; esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 if [[ ! -c /dev/kvm ]]; then
@@ -21,6 +23,9 @@ install -m 0755 "$(command -v busybox)" "$stage/bin/busybox"
 for cmd in sh mount insmod uname sync poweroff sleep; do ln -s busybox "$stage/bin/$cmd"; done
 install -m 0755 tools/drm-lab/init.sh "$stage/init"
 cc -std=c11 -Wall -Wextra -Werror -O2 -static -I/usr/include/libdrm tools/drm-lab/probe.c -o "$stage/probe"
+if [[ "$mode" = dmabuf ]]; then
+    bash tools/drm-lab/build_dmabuf.sh "$stage" "$work" "$out"
+fi
 declare -A copied=()
 : > "$stage/modules.list"
 for module in virtio_pci virtio_gpu; do
@@ -51,3 +56,4 @@ timeout --kill-after=5 150 qemu-system-x86_64 -accel kvm -machine q35 -cpu host 
     -device virtio-gpu-pci -kernel "$work/kernel" -initrd "$work/initramfs.gz" \
     -append 'console=ttyS0 rdinit=/init panic=1' 2>&1 | tee "$out/console.log"
 python3 tools/drm-lab/evidence.py "$out"
+if [[ "$mode" = dmabuf ]]; then python3 tools/drm-lab/dmabuf_evidence.py "$out"; fi

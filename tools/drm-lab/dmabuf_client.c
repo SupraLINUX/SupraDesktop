@@ -1,0 +1,117 @@
+#define _GNU_SOURCE
+#include "dmabuf_fixture.h"
+#include "linux-dmabuf-client.h"
+#include <wayland-client.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct client_state {
+    struct zwp_linux_dmabuf_v1 *factory;
+    struct wl_buffer *buffer;
+    unsigned advertised,created,failed;
+};
+
+static void format(void *data,struct zwp_linux_dmabuf_v1 *factory,uint32_t value) {
+    (void)data;(void)factory;(void)value;
+}
+static void modifier(void *data,struct zwp_linux_dmabuf_v1 *factory,uint32_t fmt,uint32_t hi,uint32_t lo) {
+    (void)factory;
+    struct client_state *s=data;
+    if(fmt==DRM_FORMAT_XRGB8888&&hi==0&&lo==0)++s->advertised;
+}
+static const struct zwp_linux_dmabuf_v1_listener factory_listener={.format=format,.modifier=modifier};
+static void global(void *data,struct wl_registry *reg,uint32_t name,const char *interface,uint32_t version) {
+    struct client_state *s=data;
+    if(!strcmp(interface,zwp_linux_dmabuf_v1_interface.name)&&version==3&&!s->factory) {
+        s->factory=wl_registry_bind(reg,name,&zwp_linux_dmabuf_v1_interface,3);
+        zwp_linux_dmabuf_v1_add_listener(s->factory,&factory_listener,s);
+    }
+}
+static void removed(void *data,struct wl_registry *reg,uint32_t name) {
+    (void)data;(void)reg;(void)name;
+}
+static const struct wl_registry_listener registry_listener={.global=global,.global_remove=removed};
+static void created(void *data,struct zwp_linux_buffer_params_v1 *params,struct wl_buffer *buffer) {
+    (void)params;
+    struct client_state *s=data;s->buffer=buffer;++s->created;
+}
+static void failed(void *data,struct zwp_linux_buffer_params_v1 *params) {
+    (void)params;
+    struct client_state *s=data;++s->failed;
+}
+static const struct zwp_linux_buffer_params_v1_listener params_listener={.created=created,.failed=failed};
+
+#define CHECK(expr) do {if(!(expr)){fprintf(stderr,"dmabuf client %s line %d: %s errno=%d\n",case_name(mode),__LINE__,#expr,errno);goto done;}}while(0)
+int client_run(int socket,const char *node,enum lab_case mode) {
+    int rc=1,drm=-1,fd=-1;
+    uint32_t handle=0;
+    void *mapping=MAP_FAILED;
+    size_t size=0;
+    struct wl_display *display=NULL;
+    struct wl_registry *reg=NULL;
+    struct zwp_linux_buffer_params_v1 *params=NULL;
+    struct client_state s={0};
+    // Fork occurred before the server opened a DRM node. Only the socket
+    // is inherited: the client allocates its own original GEM object.
+    drm=open(node,O_RDWR|O_CLOEXEC);
+    CHECK(drm>=0);
+    struct drm_mode_create_dumb d={.width=WIDTH,.height=HEIGHT,.bpp=32};
+    CHECK(drm_call(drm,DRM_IOCTL_MODE_CREATE_DUMB,&d)==0);
+    handle=d.handle;
+    CHECK(handle&&d.pitch>=WIDTH*4u&&d.size>=(uint64_t)d.pitch*HEIGHT&&d.size<=MAX_BYTES);
+    size=(size_t)d.size;
+    struct drm_prime_handle p={.handle=handle,.flags=DRM_CLOEXEC|DRM_RDWR,.fd=-1};
+    CHECK(drm_call(drm,DRM_IOCTL_PRIME_HANDLE_TO_FD,&p)==0);
+    fd=p.fd;CHECK(fd>=0);
+    mapping=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    CHECK(mapping!=MAP_FAILED&&sync_cpu(fd,DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE));
+    for(size_t i=0;i<size;++i)((uint8_t*)mapping)[i]=pattern(i,mode);
+    CHECK(sync_cpu(fd,DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE));
+    CHECK(munmap(mapping,size)==0);mapping=MAP_FAILED;
+    CHECK(setenv("WAYLAND_DEBUG","client",1)==0);
+    display=wl_display_connect_to_fd(socket);
+    CHECK(display!=NULL);
+    socket=-1;
+    reg=wl_display_get_registry(display);
+    CHECK(reg&&wl_registry_add_listener(reg,&registry_listener,&s)==0);
+    CHECK(wl_display_roundtrip(display)>=0&&s.factory);
+    CHECK(wl_display_roundtrip(display)>=0&&s.advertised==1);
+    params=zwp_linux_dmabuf_v1_create_params(s.factory);
+    CHECK(params&&zwp_linux_buffer_params_v1_add_listener(params,&params_listener,&s)==0);
+    zwp_linux_buffer_params_v1_add(params,fd,0,0,mode==BAD_STRIDE?1u:d.pitch,0,0);
+    if(mode==IMMEDIATE_CREATE)
+        s.buffer=zwp_linux_buffer_params_v1_create_immed(params,WIDTH,HEIGHT,DRM_FORMAT_XRGB8888,0);
+    else zwp_linux_buffer_params_v1_create(params,WIDTH,HEIGHT,DRM_FORMAT_XRGB8888,0);
+    int roundtrip=wl_display_roundtrip(display);
+    if(mode==BAD_STRIDE) {
+        const struct wl_interface *interface=NULL;uint32_t object=0;
+        CHECK(roundtrip<0&&wl_display_get_error(display)==EPROTO);
+        uint32_t error=wl_display_get_protocol_error(display,&interface,&object);
+        CHECK(interface==&zwp_linux_buffer_params_v1_interface&&object==wl_proxy_get_id((struct wl_proxy*)params)&&
+              error==ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS&&!s.buffer&&!s.created&&!s.failed);
+        printf("SUPRA_DMABUF_CLIENT_ERROR=bad-stride:%u\n",error);
+    } else {
+        CHECK(roundtrip>=0&&s.buffer&&s.failed==0&&s.created==(mode==ASYNC_CREATE?1u:0u));
+    }
+    CHECK(close_gem(drm,handle));handle=0;
+    CHECK(close(fd)==0);fd=-1;
+    CHECK(close(drm)==0);drm=-1;
+    printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
+    if(mode!=BAD_STRIDE) {
+        zwp_linux_buffer_params_v1_destroy(params);params=NULL;
+        wl_buffer_destroy(s.buffer);s.buffer=NULL;
+        zwp_linux_dmabuf_v1_destroy(s.factory);s.factory=NULL;
+        CHECK(wl_display_roundtrip(display)>=0);
+        printf("SUPRA_DMABUF_CLIENT_DESTROY=%s\n",case_name(mode));
+    }
+    rc=0;
+done:
+    if(mapping!=MAP_FAILED)munmap(mapping,size);
+    if(handle&&drm>=0)close_gem(drm,handle);
+    if(fd>=0)close(fd);
+    if(drm>=0)close(drm);
+    if(display)wl_display_disconnect(display);
+    else if(socket>=0)close(socket);
+    return rc;
+}

@@ -1,0 +1,201 @@
+#define _GNU_SOURCE
+#include "dmabuf_fixture.h"
+#include "linux-dmabuf-server.h"
+#include <wayland-server.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+
+struct lab {
+    enum lab_case mode;
+    int drm,retained;
+    size_t size;
+    unsigned params_created,params_destroyed,created,destroyed,rejected;
+    bool gone;
+    struct wl_listener disconnect;
+};
+struct params {
+    struct lab *lab;
+    int fd;
+    uint32_t offset,stride;
+    uint64_t modifier;
+    bool used;
+};
+static void destroy_request(struct wl_client *c,struct wl_resource *r) {
+    (void)c;wl_resource_destroy(r);
+}
+static void buffer_destroy(struct wl_resource *r) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    ++lab->destroyed;
+    printf("SUPRA_DMABUF_RESOURCE_DESTROY=%s\n",case_name(lab->mode));
+}
+static const struct wl_buffer_interface buffer_impl={.destroy=destroy_request};
+static void params_destroy(struct wl_resource *r) {
+    struct params *p=wl_resource_get_user_data(r);
+    if(p->fd>=0)close(p->fd);
+    ++p->lab->params_destroyed;
+    free(p);
+}
+static void add(struct wl_client *c,struct wl_resource *r,int32_t fd,uint32_t plane,uint32_t offset,uint32_t stride,uint32_t hi,uint32_t lo) {
+    (void)c;
+    struct params *p=wl_resource_get_user_data(r);
+    if(p->used||plane!=0||p->fd>=0) {
+        close(fd);
+        uint32_t code=p->used?ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED:
+            plane!=0?ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX:ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_SET;
+        wl_resource_post_error(r,code,"invalid controlled plane");
+        return;
+    }
+    p->fd=fd;p->offset=offset;p->stride=stride;p->modifier=((uint64_t)hi<<32)|lo;
+    printf("SUPRA_DMABUF_PLANE=%s:%u:%u:%u\n",case_name(p->lab->mode),plane,offset,stride);
+}
+static void make_buffer(struct wl_client *c,struct wl_resource *r,uint32_t id,int32_t width,int32_t height,uint32_t format,uint32_t flags) {
+    struct params *p=wl_resource_get_user_data(r);
+    struct lab *lab=p->lab;
+    if(p->used) {
+        wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED,"params already used");return;
+    }
+    p->used=true;
+    if(p->fd<0) {wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE,"missing plane");return;}
+    if(width!=WIDTH||height!=HEIGHT) {
+        wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS,"fixture dimensions");return;
+    }
+    if(format!=DRM_FORMAT_XRGB8888||p->modifier!=DRM_FORMAT_MOD_LINEAR||flags!=0) {
+        wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,"fixture format/modifier");return;
+    }
+    off_t end=lseek(p->fd,0,SEEK_END);
+    if(end<0||lseek(p->fd,0,SEEK_SET)<0)goto import_failed;
+    if(p->offset!=0||p->stride<WIDTH*4u||(uint64_t)p->offset+(uint64_t)p->stride*(uint64_t)height>(uint64_t)end||
+       end>MAX_BYTES) {
+        ++lab->rejected;
+        printf("SUPRA_DMABUF_REJECT=%s:6\n",case_name(lab->mode));
+        wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS,"invalid fixture bounds");return;
+    }
+    struct drm_prime_handle in={.fd=p->fd};
+    if(drm_call(lab->drm,DRM_IOCTL_PRIME_FD_TO_HANDLE,&in)<0||!in.handle)goto import_failed;
+    if(!close_gem(lab->drm,in.handle))goto import_failed;
+    // Transfer the received fd from params to the test-only backing owner.
+    // No copy, mapping, producer fd or GEM handle is retained by this path.
+    if(lab->retained>=0)goto import_failed;
+    struct wl_resource *buffer=wl_resource_create(c,&wl_buffer_interface,1,id);
+    if(!buffer){wl_client_post_no_memory(c);return;}
+    lab->retained=p->fd;p->fd=-1;lab->size=(size_t)end;
+    wl_resource_set_implementation(buffer,&buffer_impl,lab,buffer_destroy);
+    ++lab->created;
+    printf("SUPRA_DMABUF_IMPORTED=%s:%zu:%u\n",case_name(lab->mode),lab->size,id!=0);
+    if(id==0)zwp_linux_buffer_params_v1_send_created(r,buffer);
+    return;
+import_failed:
+    if(id==0)zwp_linux_buffer_params_v1_send_failed(r);
+    else wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER,"DRM import failed");
+}
+static void create(struct wl_client *c,struct wl_resource *r,int32_t w,int32_t h,uint32_t fmt,uint32_t flags) {
+    make_buffer(c,r,0,w,h,fmt,flags);
+}
+static void create_immed(struct wl_client *c,struct wl_resource *r,uint32_t id,int32_t w,int32_t h,uint32_t fmt,uint32_t flags) {
+    make_buffer(c,r,id,w,h,fmt,flags);
+}
+static const struct zwp_linux_buffer_params_v1_interface params_impl={
+    .destroy=destroy_request,.add=add,.create=create,.create_immed=create_immed
+};
+static void create_params(struct wl_client *c,struct wl_resource *r,uint32_t id) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    struct params *p=calloc(1,sizeof *p);
+    if(!p){wl_client_post_no_memory(c);return;}
+    struct wl_resource *res=wl_resource_create(c,&zwp_linux_buffer_params_v1_interface,3,id);
+    if(!res){free(p);wl_client_post_no_memory(c);return;}
+    p->lab=lab;p->fd=-1;++lab->params_created;
+    wl_resource_set_implementation(res,&params_impl,p,params_destroy);
+}
+static const struct zwp_linux_dmabuf_v1_interface factory_impl={.destroy=destroy_request,.create_params=create_params};
+static void bind_factory(struct wl_client *c,void *data,uint32_t version,uint32_t id) {
+    struct wl_resource *r=wl_resource_create(c,&zwp_linux_dmabuf_v1_interface,(int)version,id);
+    if(!r){wl_client_post_no_memory(c);return;}
+    wl_resource_set_implementation(r,&factory_impl,data,NULL);
+    if(version>=3)zwp_linux_dmabuf_v1_send_modifier(r,DRM_FORMAT_XRGB8888,0,0);
+    else zwp_linux_dmabuf_v1_send_format(r,DRM_FORMAT_XRGB8888);
+}
+static void disconnected(struct wl_listener *listener,void *data) {
+    (void)data;
+    struct lab *lab=wl_container_of(listener,lab,disconnect);
+    lab->gone=true;
+    wl_list_remove(&listener->link);
+}
+static bool verify_bytes(struct lab *lab) {
+    void *map=mmap(NULL,lab->size,PROT_READ,MAP_SHARED,lab->retained,0);
+    if(map==MAP_FAILED)return false;
+    bool ok=sync_cpu(lab->retained,DMA_BUF_SYNC_START|DMA_BUF_SYNC_READ);
+    if(ok) {
+        size_t mismatches=0;
+        for(size_t i=0;i<lab->size;++i)if(((uint8_t*)map)[i]!=pattern(i,lab->mode))++mismatches;
+        ok=sync_cpu(lab->retained,DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ)&&mismatches==0;
+    }
+    munmap(map,lab->size);
+    if(ok)printf("SUPRA_DMABUF_RETAINED_BYTES=%s:%zu\n",case_name(lab->mode),lab->size);
+    return ok;
+}
+static bool run_case(const char *node,enum lab_case mode) {
+    int pair[2];
+    if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)<0)return false;
+    printf("SUPRA_DMABUF_CASE_BEGIN=%s\n",case_name(mode));fflush(stdout);
+    pid_t child=fork();
+    if(child==0) {
+        close(pair[0]);
+        int rc=client_run(pair[1],node,mode);
+        fflush(NULL);_exit(rc);
+    }
+    close(pair[1]);
+    if(child<0){close(pair[0]);return false;}
+    struct lab lab={.mode=mode,.drm=-1,.retained=-1};
+    struct wl_display *display=NULL;
+    bool ok=false,waited=false;
+    int status=0;
+    lab.drm=open(node,O_RDWR|O_CLOEXEC);
+    if(lab.drm<0)goto done;
+    display=wl_display_create();
+    if(!display||!wl_global_create(display,&zwp_linux_dmabuf_v1_interface,3,&lab,bind_factory))goto done;
+    struct wl_client *c=wl_client_create(display,pair[0]);
+    if(!c)goto done;
+    pair[0]=-1;
+    lab.disconnect.notify=disconnected;
+    wl_client_add_destroy_listener(c,&lab.disconnect);
+    struct timespec start,now;
+    if(clock_gettime(CLOCK_MONOTONIC,&start)<0)goto done;
+    for(;;) {
+        if(wl_event_loop_dispatch(wl_display_get_event_loop(display),50)<0&&errno!=EINTR)goto done;
+        wl_display_flush_clients(display);
+        if(!waited) {
+            pid_t result=waitpid(child,&status,WNOHANG);
+            if(result<0&&errno!=EINTR)goto done;
+            waited=result==child;
+        }
+        if(waited&&lab.gone)break;
+        if(clock_gettime(CLOCK_MONOTONIC,&now)<0||now.tv_sec-start.tv_sec>10)goto done;
+    }
+    // Event dispatch returned, so the destroyed client's resource cleanup
+    // is complete. The child process has exited, not just sent destroy.
+    if(!WIFEXITED(status)||WEXITSTATUS(status)!=0||lab.params_created!=1||lab.params_destroyed!=1)goto done;
+    printf("SUPRA_DMABUF_CLIENT_GONE=%s\n",case_name(mode));
+    if(mode==BAD_STRIDE)
+        ok=lab.rejected==1&&lab.created==0&&lab.destroyed==0&&lab.retained<0;
+    else
+        ok=lab.rejected==0&&lab.created==1&&lab.destroyed==1&&lab.retained>=0&&verify_bytes(&lab);
+done:
+    if(!waited){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR){}}
+    if(display){wl_display_destroy_clients(display);wl_display_destroy(display);}
+    if(pair[0]>=0)close(pair[0]);
+    if(lab.retained>=0)close(lab.retained);
+    if(lab.drm>=0)close(lab.drm);
+    printf("SUPRA_DMABUF_CASE_END=%s:%s\n",case_name(mode),ok?"PASS":"FAIL");
+    return ok;
+}
+int main(int argc,char **argv) {
+    if(argc!=2)return 2;
+    setvbuf(stdout,NULL,_IOLBF,0);
+    for(enum lab_case mode=ASYNC_CREATE;mode<=BAD_STRIDE;mode++)
+        if(!run_case(argv[1],mode))return 1;
+    return 0;
+}

@@ -114,3 +114,5 @@ M02 corrected real async subgate 2654228 PASS (14/14, 76800 exact pixels). Retai
 M02 retained-SHM fifteen-mode matrix PASS at 59e1e54. Virtual DRM PRIME and CPU-signalled syncobj timeline capability gate IMPLEMENTED pending CI (not a GPU fence or Wayland DMA-BUF importer). Optical readback PASS, cancelled nested-output retried. No milestone completion claim.
 
 Virtual DRM capability gate 46907961397 PASS at 975ab2f: actual PRIME export/import + 8192 bytes, real CPU-signalled syncobj timeline timeout/signal/query. Optical retry PASS. Wayland DMA-BUF protocol integration and device fences remain NOT_RUN.
+
+Virtual DRM capability PASS. Real linux-dmabuf v3 create/create_immed fd transfer and retained backing subgate IMPLEMENTED pending CI. Surface commit and explicit sync NOT_RUN; no M02 completion claim.

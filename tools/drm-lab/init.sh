@@ -20,7 +20,15 @@ for attempt in 1 2 3 4 5; do
         test -c "$node" || continue
         /probe "$node"
         rc=$?
-        case "$rc" in 0) finish PASS;; 77) ;; *) finish FAIL;; esac
+        case "$rc" in
+            0)
+                if test -x /dmabuf; then
+                    /dmabuf "$node" || finish FAIL
+                fi
+                finish PASS;;
+            77) ;;
+            *) finish FAIL;;
+        esac
     done
     sleep 1
 done
