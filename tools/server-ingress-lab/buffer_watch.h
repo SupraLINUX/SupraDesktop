@@ -45,6 +45,11 @@ static inline bool buffer_registry_watch(struct buffer_registry *r,struct wl_res
     wl_resource_add_destroy_listener(buffer,&w->destroy);
     return true;
 }
+static inline struct wl_resource *buffer_registry_find(struct buffer_registry *r,uint32_t object) {
+    struct buffer_watch *w;
+    wl_list_for_each(w,&r->watches,link) if (w->object==object) return w->resource;
+    return NULL;
+}
 static inline void buffer_registry_clear(struct buffer_registry *r) {
     struct buffer_watch *w,*next;
     wl_list_for_each_safe(w,next,&r->watches,link) buffer_watch_remove(w);

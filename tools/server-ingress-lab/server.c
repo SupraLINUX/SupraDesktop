@@ -34,7 +34,7 @@ struct app {
 };
 static struct wl_list live_connections;
 static struct wl_display *display;
-static bool multi, remap, pointer_mode, keyboard_mode, reconnect, multisurface;
+static bool multi, remap, pointer_mode, keyboard_mode, reconnect, multisurface, async_buffers;
 static unsigned created, retired, live_count;
 static unsigned total_limit(void) { return reconnect?4u:multi?2u:1u; }
 static unsigned live_limit(void) { return reconnect?3u:multi?2u:1u; }
@@ -73,6 +73,16 @@ static void response(void) {
         unsigned id;char kind;int a,b,used=0;
         if (multisurface) {
             unsigned object;
+            if (async_buffers&&sscanf(line,"RELEASE %u %u%n",&id,&object,&used)==2&&!strcmp(line+used,"\n")) {
+                struct connection *owner;
+                struct wl_resource *resource=NULL;
+                wl_list_for_each(owner,&live_connections,link) {
+                    if (owner->id==id) resource=buffer_registry_find(&owner->buffers,object);
+                }
+                check(resource!=NULL,"release target is not live");
+                wl_buffer_send_release(resource);
+                continue;
+            }
             if (keyboard_mode&&sscanf(line,"SKEY %u %u %c%n",&id,&object,&kind,&used)==3) {
                 struct app *target=find_surface(id,object);
                 check(target&&keyboard_lab_send(display,target->surface,kind,line+used),"Surface keyboard target mismatch");
@@ -199,7 +209,7 @@ static void commit(struct wl_client *c,struct wl_resource *r) {
     fflush(stdout);response();
     // Independent wire events: Rust verified storage release after its copy
     // and frame eligibility after the accepted CPU presentation boundary.
-    wl_buffer_send_release(b);
+    if (!async_buffers) wl_buffer_send_release(b);
     struct timespec ts;check(clock_gettime(CLOCK_MONOTONIC,&ts)==0,"clock");
     wl_callback_send_done(a->callback,(uint32_t)((uint64_t)ts.tv_sec*1000+ts.tv_nsec/1000000));
     wl_resource_destroy(a->callback);a->callback=NULL;
@@ -293,6 +303,8 @@ int main(void) {
     keyboard_mode=getenv("SUPRA_SERVER_KEYBOARD")!=NULL;
     multisurface=getenv("SUPRA_SERVER_MULTISURFACE")!=NULL;
     bool surface_seat=getenv("SUPRA_SERVER_MULTISURFACE_SEAT")!=NULL;
+    async_buffers=getenv("SUPRA_SERVER_ASYNC_BUFFERS")!=NULL;
+    check(!async_buffers||(multisurface&&!surface_seat&&!getenv("SUPRA_SERVER_SHARED_SHM")),"invalid asynchronous buffer fixture");
     check(!(pointer_mode||keyboard_mode)||multi||(multisurface&&surface_seat),"Input requires a controlled seat mode");
     reconnect=getenv("SUPRA_SERVER_RECONNECT")!=NULL;
     check(!reconnect||(multi&&((!pointer_mode&&!keyboard_mode)||(pointer_mode&&keyboard_mode&&getenv("SUPRA_SERVER_RECONNECT_SEAT")))),"invalid reconnect capability fixture");

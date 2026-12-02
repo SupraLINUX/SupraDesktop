@@ -43,7 +43,11 @@ def verify(out):
     from lifecycle_evidence import ref
     trace=(out/"multisurface.trace").read_text(errors="replace")
     shared=bool(os.environ.get("SUPRA_SERVER_SHARED_SHM"))
+    asynchronous=bool(os.environ.get("SUPRA_SERVER_ASYNC_BUFFERS"))
     destroyed_shared=False
+    async_events=[]
+    buffer_keys={}
+    mapped_frames={}
     active={};xdgs={};tops={};callbacks={};buffers={}
     created=[];completed=[];retired=[];configures=[]
     for line in trace.splitlines():
@@ -91,6 +95,12 @@ def verify(out):
                 if bid not in buffers or buffers[bid] is not None or not a["configured"]:
                     raise ValueError("wrong buffer ownership")
                 buffers[bid]=(oid,False);a["buffer"]=bid
+                if asynchronous:
+                    slot=a["slot"]
+                    frame=mapped_frames.get(slot,0)+1
+                    mapped_frames[slot]=frame
+                    buffer_keys[bid]=(slot,frame)
+                    async_events.append(("attach",slot,frame))
         elif request and iface=="wl_surface" and name=="commit":
             a=active[oid]
             if a["buffer"] is not None:
@@ -100,15 +110,22 @@ def verify(out):
             sid,done=buffers[oid]
             if done or active[sid]["buffer"]!=oid:raise ValueError("wrong release")
             buffers[oid]=(sid,True)
+            if asynchronous:async_events.append(("release",*buffer_keys[oid]))
         elif not request and iface=="wl_callback" and name=="done" and oid in callbacks:
             sid=callbacks.pop(oid);a=active[sid]
-            if a["cb"]!=oid or not a["mapped"] or buffers[a["buffer"]]!=(sid,True):
+            if a["cb"]!=oid or not a["mapped"] or (not asynchronous and buffers[a["buffer"]]!=(sid,True)):
                 raise ValueError("wrong callback/release order")
+            if asynchronous:async_events.append(("done",*buffer_keys[a["buffer"]]))
             completed.append(a["slot"]);a["cb"]=None
         elif request and iface=="wl_buffer" and name=="destroy":
             sid,released=buffers.pop(oid)
             slot=active[sid]["slot"]
-            if not released or (slot!=1 and not (shared and slot==2 and not destroyed_shared and completed==[1,2,1])):
+            if asynchronous:
+                key=buffer_keys.pop(oid)
+                if key not in ((1,1),(1,2)) or released!=(key==(1,2)):
+                    raise ValueError("unexpected async destruction")
+                async_events.append(("destroy",*key))
+            elif not released or (slot!=1 and not (shared and slot==2 and not destroyed_shared and completed==[1,2,1])):
                 raise ValueError("foreign buffer destroy")
             if slot==2:destroyed_shared=True
         elif request and iface=="xdg_toplevel" and name=="destroy":
@@ -127,7 +144,11 @@ def verify(out):
         raise ValueError("wrong process interruption")
     log=(out/"server-renderer.log").read_text().splitlines()
     normalized=[];windows=[];objects=[]
+    async_log=[]
     for line in log:
+        if asynchronous and line.startswith("SUPRA_ASYNC_"):
+            async_log.append(line.removeprefix("SUPRA_ASYNC_"))
+            continue
         m=re.fullmatch(r"SUPRA_SURFACES_CREATE_(\d+)_OBJECT_(\d+)_WINDOW_(\d+)",line)
         if m:
             slot,obj,window=map(int,m.groups())
@@ -159,6 +180,9 @@ def verify(out):
     if shared:
         from shared_shm_evidence import verify as verify_shared
         report.update(verify_shared(trace))
+    if asynchronous:
+        from async_buffer_evidence import verify as verify_async
+        report.update(verify_async(async_events,async_log,log))
     if os.environ.get("SUPRA_SERVER_MULTISURFACE_SEAT"):
         from multisurface_seat_evidence import verify as verify_seat
         report.update(verify_seat(trace,created))

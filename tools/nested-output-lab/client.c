@@ -155,8 +155,12 @@ static void lab_draw_prepared(struct app *a,struct lab_window *w,unsigned slot) 
     wl_surface_damage(w->surface,0,0,WIDTH,HEIGHT);
     wl_surface_commit(w->surface);
     while (!w->state.frame) pump(a,&w->state);
-    if (getenv("SUPRA_SERVER_MULTISURFACE_SEAT"))
-        check(wl_display_roundtrip(a->display)>=0,"surface input drain");
+    if (getenv("SUPRA_SERVER_MULTISURFACE_SEAT")||getenv("SUPRA_SERVER_ASYNC_BUFFERS"))
+        check(wl_display_roundtrip(a->display)>=0,"surface event drain");
+    if (getenv("SUPRA_SERVER_ASYNC_BUFFERS")) {
+        bool expected_release=slot==1&&w->frames==1;
+        check(image->released==expected_release,"unexpected asynchronous release timing");
+    }
     printf("SURFACE %u FRAME %u\n",slot,++w->frames);fflush(stdout);
 }
 static void lab_draw(struct app *a,struct lab_window *w,unsigned slot) {
@@ -189,7 +193,9 @@ static void lab_close(struct app *a,struct lab_window *w) {
     if (getenv("SUPRA_SERVER_MULTISURFACE_SEAT"))
         check(wl_display_roundtrip(a->display)>=0,"unmap input drain before role destruction");
     for (unsigned n=0;n<w->frames;++n) {
-        while (!w->images[n].released) pump(a,&w->state);
+        if (getenv("SUPRA_SERVER_ASYNC_BUFFERS")&&n==0)
+            check(!w->images[n].released,"first buffer released before destruction");
+        else while (!w->images[n].released) pump(a,&w->state);
         wl_buffer_destroy(w->images[n].buffer);
         munmap(w->images[n].pixels,BYTES);
     }
@@ -218,6 +224,8 @@ static void multi_surface_fixture(struct app *a) {
         lab_draw_prepared(a,&first,1);
     } else lab_draw(a,&first,1);
     check(fgetc(stdin)=='A',"first retirement acknowledgement");
+    if (getenv("SUPRA_SERVER_ASYNC_BUFFERS"))
+        check(second.images[0].released&&!first.images[0].released,"out-of-order release not observed");
     if (shared) {
         check(second.images[0].released,"destroy before release");
         wl_buffer_destroy(second.images[0].buffer);
