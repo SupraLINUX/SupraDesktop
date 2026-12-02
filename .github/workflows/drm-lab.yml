@@ -1,0 +1,29 @@
+name: Supra virtual DRM capability lab
+on:
+  push:
+    branches: ['research/m01-graphics-validation']
+    paths: ['tools/drm-lab/**', '.github/workflows/drm-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  virtual-drm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install disposable VM and DRM test tooling
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 linux-image-virtual busybox-static libdrm-dev cpio zstd acl
+      - name: Probe actual DRM PRIME and CPU-signalled timeline in KVM
+        run: bash tools/drm-lab/run.sh evidence-drm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supra-virtual-drm
+          path: evidence-drm/
+          retention-days: 7
+          if-no-files-found: warn
