@@ -112,3 +112,5 @@ M02 real copied-SHM async wire gate PASS at 262cab2 (46874135884 job 14343576294
 M02 corrected real async subgate 2654228 PASS (14/14, 76800 exact pixels). Retained actual SHM reference subgate IMPLEMENTED pending CI on Wayland >=1.24. No milestone completion claim.
 
 M02 retained-SHM fifteen-mode matrix PASS at 59e1e54. Virtual DRM PRIME and CPU-signalled syncobj timeline capability gate IMPLEMENTED pending CI (not a GPU fence or Wayland DMA-BUF importer). Optical readback PASS, cancelled nested-output retried. No milestone completion claim.
+
+Virtual DRM capability gate 46907961397 PASS at 975ab2f: actual PRIME export/import + 8192 bytes, real CPU-signalled syncobj timeline timeout/signal/query. Optical retry PASS. Wayland DMA-BUF protocol integration and device fences remain NOT_RUN.
