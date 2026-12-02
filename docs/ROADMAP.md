@@ -106,3 +106,5 @@ M02 all thirteen real ingress modes PASS at 48ac75b, including same-client multi
 M02 standalone generic lease gate PASS at 7d3c2cc (four tests, geometry 142764699493 and all thirteen real ingress modes). Canonical async logical commit adapter IMPLEMENTED pending CI. Actual Wayland import and device fences NOT_RUN. No milestone completion claim.
 
 M02 canonical AsyncCoordinator tests PASS at 25f632f, all thirteen ingress modes PASS. Fourteenth real async-buffers subgate IMPLEMENTED pending CI; copied SHM only. No milestone completion claim.
+
+M02 real copied-SHM async wire gate PASS at 262cab2 (46874135884 job 143435762941). Five distinct imports 76800 exact pixels, two releases, five callbacks, three retired leases. Evidence-only correction removes redundant image count; follow-up CI pending. GPU synchronization still NOT_RUN.

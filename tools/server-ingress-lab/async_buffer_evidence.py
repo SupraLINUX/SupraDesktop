@@ -12,7 +12,7 @@ def verify(events,worker,log):
                 "DISCONNECT_DEFERRED_2","RETIRE_2_2","RETIRE_3_1"]:
         raise ValueError("wrong consumer disposition sequence")
     if not (log.index("SUPRA_ASYNC_DESTROY_DEFERRED_1_1")<
-            log.index("SUPRA_SURFACES_DESTROY_1_SURVIVOR_EXACT")<
+            log.index("SUPRA_SURFACES_DESTROY_1")<
             log.index("SUPRA_ASYNC_RETIRE_1_1")<
             log.index("SUPRA_SURFACES_FRAME_3_1")):
         raise ValueError("old lease did not survive surface retirement")

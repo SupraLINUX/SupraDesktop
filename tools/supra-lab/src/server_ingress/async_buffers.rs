@@ -113,11 +113,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                     assert!(c.coordinator().surface(a.window).is_none());
                     assert_eq!(c.active_uses(),1);
                     assert_eq!(live.len(),1);
-                    println!("SUPRA_SURFACES_DESTROY_1_SURVIVOR_EXACT");
-                    // In this mode the surviving image is the validated
-                    // owned import, not a renderer recomposition.
-                    let survivor=std::fs::read(path(dir,(2,1)))?;
-                    std::fs::write(dir.join("survivor-after-surface-destroy.ppm"),survivor)?;
+                    println!("SUPRA_SURFACES_DESTROY_1");
                 } else {
                     let a=live.get_mut(&object).ok_or_else(invalid)?;
                     match (*event,rest) {

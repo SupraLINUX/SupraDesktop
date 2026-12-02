@@ -159,6 +159,8 @@ def verify(out):
     if shared:
         expected.insert(expected.index("DESTROY_1_SURVIVOR_EXACT"),"BUFFER_DESTROY_2_RETAINED")
         if not destroyed_shared:raise ValueError("missing explicit live-window buffer destruction")
+    if asynchronous:
+        expected[expected.index("DESTROY_1_SURVIVOR_EXACT")]="DESTROY_1"
     if normalized!=expected or objects!=created or windows!=sorted(set(windows)):
         raise ValueError("incorrect canonical lifetimes")
     files={"surface-1-frame-1.ppm":1,"surface-2-frame-1.ppm":2,"surface-1-frame-2.ppm":3,
@@ -166,6 +168,10 @@ def verify(out):
     if shared:
         files.update({"surface-2-frame-1.ppm":1,"survivor-after-surface-destroy.ppm":1,
                       "survivor-after-buffer-destroy.ppm":1})
+    if asynchronous:
+        del files["survivor-after-surface-destroy.ppm"]
+        if (out/"survivor-after-surface-destroy.ppm").exists():
+            raise ValueError("unexpected duplicated survivor artifact")
     hashes={}
     for name,n in files.items():
         data=(out/name).read_bytes()
