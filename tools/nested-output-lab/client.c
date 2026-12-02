@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 enum { WIDTH = 160, HEIGHT = 96, BYTES = WIDTH * HEIGHT * 4 };
@@ -113,8 +114,13 @@ static void fill(struct image *image) {
     }
 }
 static void prepare(struct app *a, struct image *image) {
-    int fd = memfd_create("supra-nested-output", MFD_CLOEXEC);
+    bool retained=getenv("SUPRA_SERVER_RETAINED_SHM")!=NULL;
+    int fd = memfd_create("supra-nested-output", MFD_CLOEXEC|(retained?MFD_ALLOW_SEALING:0));
     check(fd >= 0 && ftruncate(fd, BYTES) == 0, "Cannot allocate shared frame");
+    if (retained) {
+        int seals=F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL;
+        check(fcntl(fd,F_ADD_SEALS,seals)==0&&fcntl(fd,F_GET_SEALS)==seals,"size seal");
+    }
     image->pixels = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     check(image->pixels != MAP_FAILED, "Cannot map frame");
     fill(image);

@@ -189,6 +189,9 @@ def verify(out):
     if asynchronous:
         from async_buffer_evidence import verify as verify_async
         report.update(verify_async(async_events,async_log,log))
+        if os.environ.get("SUPRA_SERVER_RETAINED_SHM"):
+            from retained_shm_evidence import verify as verify_retained
+            report.update(verify_retained(out,trace,fixture))
     if os.environ.get("SUPRA_SERVER_MULTISURFACE_SEAT"):
         from multisurface_seat_evidence import verify as verify_seat
         report.update(verify_seat(trace,created))

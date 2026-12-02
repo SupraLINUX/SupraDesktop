@@ -7,17 +7,21 @@ chmod 0700 "$runtime"
 server=
 weston_pid=
 mode=${2:-ingress}
-case "$mode" in ingress|integrated|lifecycle|multi|multi-host|pointer|keyboard|seat|reconnect|reconnect-seat|multisurface|shared-shm|multisurface-seat|async-buffers) ;; *) exit 1 ;; esac
+case "$mode" in ingress|integrated|lifecycle|multi|multi-host|pointer|keyboard|seat|reconnect|reconnect-seat|multisurface|shared-shm|multisurface-seat|async-buffers|retained-shm) ;; *) exit 1 ;; esac
 cleanup() {
     if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
     if [[ -n "$weston_pid" ]]; then kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true; fi
     rm -rf -- "$runtime"
 }
 trap cleanup EXIT
-unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT SUPRA_SERVER_POINTER SUPRA_SERVER_KEYBOARD SUPRA_SERVER_RECONNECT SUPRA_SERVER_RECONNECT_SEAT SUPRA_SERVER_MULTISURFACE SUPRA_SERVER_SHARED_SHM SUPRA_SERVER_MULTISURFACE_SEAT SUPRA_SERVER_ASYNC_BUFFERS
+unset DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG SUPRA_LAB_CAPTURE_SCRIPT SUPRA_SERVER_OUTPUT_HELPER SUPRA_SERVER_CAPTURE SUPRA_SERVER_LIFECYCLE SUPRA_SERVER_MULTI SUPRA_HOST_FRAME_COUNT SUPRA_SERVER_POINTER SUPRA_SERVER_KEYBOARD SUPRA_SERVER_RECONNECT SUPRA_SERVER_RECONNECT_SEAT SUPRA_SERVER_MULTISURFACE SUPRA_SERVER_SHARED_SHM SUPRA_SERVER_MULTISURFACE_SEAT SUPRA_SERVER_ASYNC_BUFFERS SUPRA_SERVER_RETAINED_SHM
 if [[ "$mode" = lifecycle ]]; then export SUPRA_SERVER_LIFECYCLE=1; fi
 if [[ "$mode" = multisurface || "$mode" = shared-shm || "$mode" = multisurface-seat || "$mode" = async-buffers ]]; then export SUPRA_SERVER_MULTISURFACE=1; fi
 if [[ "$mode" = async-buffers ]]; then export SUPRA_SERVER_ASYNC_BUFFERS=1; fi
+if [[ "$mode" = retained-shm ]]; then
+    pkg-config --atleast-version=1.24.0 wayland-server
+    export SUPRA_SERVER_MULTISURFACE=1 SUPRA_SERVER_ASYNC_BUFFERS=1 SUPRA_SERVER_RETAINED_SHM=1
+fi
 if [[ "$mode" = multisurface-seat ]]; then export SUPRA_SERVER_MULTISURFACE_SEAT=1 SUPRA_SERVER_POINTER=1; fi
 if [[ "$mode" = shared-shm ]]; then export SUPRA_SERVER_SHARED_SHM=1; fi
 if [[ "$mode" = reconnect || "$mode" = reconnect-seat ]]; then export SUPRA_SERVER_MULTI=1 SUPRA_SERVER_RECONNECT=1; fi
@@ -33,6 +37,7 @@ if [[ "$mode" = keyboard || "$mode" = seat || "$mode" = reconnect-seat || "$mode
     server_extra=(-DSUPRA_KEYBOARD_LAB tools/server-ingress-lab/keyboard_lab.c)
     read -r -a xkb_flags <<< "$(pkg-config --cflags --libs xkbcommon)"
 fi
+if [[ "$mode" = retained-shm ]]; then server_extra+=(-DSUPRA_RETAINED_SHM); fi
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=supra-ingress
 protocol="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$protocol" "$runtime/xdg-shell-client-protocol.h"
@@ -73,7 +78,7 @@ test -S "$runtime/$WAYLAND_DISPLAY"
 harness=tools/server-ingress-lab/harness.py
 if [[ "$mode" = multi || "$mode" = multi-host || "$mode" = pointer || "$mode" = keyboard || "$mode" = seat ]]; then harness=tools/server-ingress-lab/multi_harness.py; fi
 if [[ "$mode" = reconnect || "$mode" = reconnect-seat ]]; then harness=tools/server-ingress-lab/reconnect_harness.py; fi
-if [[ "$mode" = multisurface || "$mode" = shared-shm || "$mode" = multisurface-seat || "$mode" = async-buffers ]]; then harness=tools/server-ingress-lab/multisurface_harness.py; fi
+if [[ "$mode" = multisurface || "$mode" = shared-shm || "$mode" = multisurface-seat || "$mode" = async-buffers || "$mode" = retained-shm ]]; then harness=tools/server-ingress-lab/multisurface_harness.py; fi
 timeout --kill-after=3 60 python3 "$harness" client "$runtime/client" "$out"
 wait "$server"
 server=

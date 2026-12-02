@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer, keyboard, seat, reconnect, reconnect-seat, multisurface, shared-shm, multisurface-seat, async-buffers]
-    runs-on: ubuntu-24.04
+        mode: [ingress, integrated, lifecycle, multi, multi-host, pointer, keyboard, seat, reconnect, reconnect-seat, multisurface, shared-shm, multisurface-seat, async-buffers, retained-shm]
+    runs-on: ${{ matrix.mode == 'retained-shm' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4

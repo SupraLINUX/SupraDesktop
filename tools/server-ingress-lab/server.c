@@ -16,6 +16,9 @@
 #include <time.h>
 
 enum { W=160,H=96,BYTES=W*H*4 };
+#ifdef SUPRA_RETAINED_SHM
+#include "retained_shm.h"
+#endif
 struct connection {
     unsigned id,created_surfaces,live_surfaces;
     struct wl_client *client;
@@ -70,6 +73,13 @@ static void response(void) {
     for (;;) {
         check(fgets(line,sizeof line,stdin)!=NULL,"Rust ingress ended");
         if (!strcmp(line,"OK\n")) return;
+#ifdef SUPRA_RETAINED_SHM
+        unsigned token;int consumed=0;
+        if (sscanf(line,"READ %u%n",&token,&consumed)==1&&!strcmp(line+consumed,"\n")) {
+            check(retained_read(token),"invalid retained SHM read");
+            continue;
+        }
+#endif
         unsigned id;char kind;int a,b,used=0;
         if (multisurface) {
             unsigned object;
@@ -126,6 +136,17 @@ static void destroy(struct wl_client *c,struct wl_resource *r) { (void)c; wl_res
 static void stop_watch(struct app *a) {
     if (a->watching) { wl_list_remove(&a->buffer_destroy.link); a->watching=false; }
 }
+#ifdef SUPRA_RETAINED_SHM
+static void disconnected_idle(void *data) {
+    (void)data;
+    // wl_client and its resources have been destroyed before idle dispatch.
+    check(retained_dead(4)&&retained_dead(5),"live resource after disconnect");
+    fprintf(stderr,"SUPRA_SHM_CLIENT_GONE\n");
+    printf("DISCONNECT 1\n");fflush(stdout);response();
+    check(retained_empty(),"retained backing leak");
+    wl_display_terminate(display);
+}
+#endif
 static void disconnected(struct wl_listener *l,void *data) {
     (void)data;
     struct connection *c=wl_container_of(l,c,disconnect);
@@ -139,7 +160,9 @@ static void disconnected(struct wl_listener *l,void *data) {
     wl_list_for_each(a,&c->surfaces,link) stop_watch(a);
     buffer_registry_clear(&c->buffers);
     if (multisurface) {
+#ifndef SUPRA_RETAINED_SHM
         printf("DISCONNECT %u\n",c->id);fflush(stdout);response();
+#endif
         check(c->created_surfaces==3&&c->live_surfaces==2,"incomplete multisurface lifecycle");
     } else {
         check(c->live_surfaces==1,"legacy surface accounting");
@@ -152,7 +175,13 @@ static void disconnected(struct wl_listener *l,void *data) {
         wl_list_remove(&a->link);free(a);
     }
     free(c);
-    if (++retired==total_limit()) wl_display_terminate(display);
+    if (++retired==total_limit()) {
+#ifdef SUPRA_RETAINED_SHM
+        check(wl_event_loop_add_idle(wl_display_get_event_loop(display),disconnected_idle,NULL)!=NULL,"disconnect idle");
+#else
+        wl_display_terminate(display);
+#endif
+    }
 }
 static void buffer_gone(struct wl_listener *l,void *data) {
     (void)data;struct app *a=wl_container_of(l,a,buffer_destroy);
@@ -199,6 +228,9 @@ static void commit(struct wl_client *c,struct wl_resource *r) {
     check(shm&&wl_shm_buffer_get_width(shm)==W&&wl_shm_buffer_get_height(shm)==H&&
           wl_shm_buffer_get_stride(shm)==W*4&&wl_shm_buffer_get_format(shm)==WL_SHM_FORMAT_XRGB8888,
           "unsupported shm layout");
+#ifdef SUPRA_RETAINED_SHM
+    check(retained_acquire(shm,b),"retain committed SHM");
+#endif
     uint8_t copy[BYTES];
     wl_shm_buffer_begin_access(shm);
     memcpy(copy,wl_shm_buffer_get_data(shm),sizeof copy);
@@ -304,6 +336,11 @@ int main(void) {
     multisurface=getenv("SUPRA_SERVER_MULTISURFACE")!=NULL;
     bool surface_seat=getenv("SUPRA_SERVER_MULTISURFACE_SEAT")!=NULL;
     async_buffers=getenv("SUPRA_SERVER_ASYNC_BUFFERS")!=NULL;
+#ifdef SUPRA_RETAINED_SHM
+    check(async_buffers&&getenv("SUPRA_SERVER_RETAINED_SHM"),"retained fixture requires async mode");
+#else
+    check(!getenv("SUPRA_SERVER_RETAINED_SHM"),"retained fixture unavailable");
+#endif
     check(!async_buffers||(multisurface&&!surface_seat&&!getenv("SUPRA_SERVER_SHARED_SHM")),"invalid asynchronous buffer fixture");
     check(!(pointer_mode||keyboard_mode)||multi||(multisurface&&surface_seat),"Input requires a controlled seat mode");
     reconnect=getenv("SUPRA_SERVER_RECONNECT")!=NULL;

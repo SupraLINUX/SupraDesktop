@@ -11,7 +11,7 @@ use supra_window::{WindowId,async_commit::AsyncCoordinator,
 type Key=(u32,u32);
 struct Surface { slot:u32,window:WindowId,phase:u8,frames:u32 }
 struct Work {
-    object:u32, buffer:BufferId,
+    object:u32, buffer:BufferId, ordinal:u32,
     go:mpsc::Sender<()>, worker:thread::JoinHandle<(Lease<Vec<u8>>,Vec<u8>)>,
 }
 fn ppm(bytes:&[u8])->Vec<u8> {
@@ -24,8 +24,20 @@ fn path(dir:&Path,(slot,frame):Key)->std::path::PathBuf {
     dir.join(format!("surface-{slot}-frame-{frame}.ppm"))
 }
 fn finish(c:&mut AsyncCoordinator<Vec<u8>>,jobs:&mut BTreeMap<Key,Work>,key:Key,
-          client:ClientId,release:bool,writer:&mut impl Write,dir:&Path)->io::Result<()> {
+          client:ClientId,release:bool,io:(&mut impl BufRead,&mut impl Write),dir:&Path)->io::Result<()> {
+    let (reader,writer)=io;
     let work=jobs.remove(&key).ok_or_else(invalid)?;
+    if std::env::var_os("SUPRA_SERVER_RETAINED_SHM").is_some() {
+        // Serialized C transport owns actual mapped references. Request
+        // fresh bytes at completion, not a replay of the initial copy.
+        writeln!(writer,"READ {}",work.ordinal)?;
+        writer.flush()?;
+        let mut bytes=vec![0;BYTES];
+        reader.read_exact(&mut bytes)?;
+        let actual=ppm(&bytes);
+        assert_eq!(actual,std::fs::read(path(dir,key))?);
+        std::fs::write(dir.join(format!("retained-{}-{}.ppm",key.0,key.1)),actual)?;
+    }
     work.go.send(()).expect("worker waiting");
     let (lease,pixels)=work.worker.join().expect("worker completed");
     assert_eq!(lease.buffer(),work.buffer);
@@ -50,6 +62,7 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
     let mut ever=BTreeSet::new();
     let mut created=0u32;
     let mut retired=0;
+    let mut ordinal=0;
     let mut disconnected=false;
     loop {
         let mut line=String::new();
@@ -89,8 +102,8 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                 assert_eq!(c.retained_buffers(),2);
                 assert_eq!(c.active_uses(),2);
                 println!("SUPRA_ASYNC_DISCONNECT_DEFERRED_2");
-                finish(&mut c,&mut jobs,(2,2),owner,false,writer,dir)?;
-                finish(&mut c,&mut jobs,(3,1),owner,false,writer,dir)?;
+                finish(&mut c,&mut jobs,(2,2),owner,false,(reader,writer),dir)?;
+                finish(&mut c,&mut jobs,(3,1),owner,false,(reader,writer),dir)?;
                 assert_eq!((c.retained_buffers(),c.active_uses()),(0,0));
                 assert!(c.coordinator().stacking().is_empty()&&c.coordinator().focus().is_none());
                 buffers.clear();live.clear();disconnected=true;
@@ -146,17 +159,18 @@ pub(super) fn events(reader:&mut impl BufRead,writer:&mut impl Write,dir:&Path)-
                                 let pixels=ppm(lease.backing());
                                 (lease,pixels)
                             });
-                            assert!(jobs.insert(key,Work{object:bobj,buffer:b,go,worker}).is_none());
+                            ordinal+=1;
+                            assert!(jobs.insert(key,Work{object:bobj,buffer:b,ordinal,go,worker}).is_none());
                             assert_eq!(c.frame_ready(a.window,submission.committed.surface.generation,true).unwrap(),vec![cb]);
                             match key {
                                 (1,1)|(2,1)|(2,2)=>{},
                                 (1,2)=>{
-                                    finish(&mut c,&mut jobs,(2,1),owner,true,writer,dir)?;
-                                    finish(&mut c,&mut jobs,key,owner,true,writer,dir)?;
+                                    finish(&mut c,&mut jobs,(2,1),owner,true,(reader,writer),dir)?;
+                                    finish(&mut c,&mut jobs,key,owner,true,(reader,writer),dir)?;
                                 }
                                 (3,1)=>{
                                     assert_ne!(jobs[&(1,1)].buffer,b);
-                                    finish(&mut c,&mut jobs,(1,1),owner,false,writer,dir)?;
+                                    finish(&mut c,&mut jobs,(1,1),owner,false,(reader,writer),dir)?;
                                 }
                                 _=>unreachable!(),
                             }
