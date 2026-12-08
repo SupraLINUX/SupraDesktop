@@ -1,8 +1,13 @@
 use std::{env, fs, io, path::PathBuf};
 
+mod dmabuf_lease;
+
 fn main() -> io::Result<()> {
     let mut args=env::args_os().skip(1);
     let first=args.next().unwrap_or_else(|| "evidence".into());
+    if first=="--dmabuf-lease" {
+        return dmabuf_lease::run(args);
+    }
     if first=="--server-ingress" {
         let helper=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing helper"))?);
         let dir=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dmabuf_fixture.h"
 #include "linux-dmabuf-client.h"
+#include "xdg-shell-client.h"
 #include <wayland-client.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -10,6 +11,9 @@ struct client_state {
     struct zwp_linux_dmabuf_v1 *factory;
     struct wl_buffer *buffer;
     struct wl_compositor *compositor;
+    struct xdg_wm_base *wm;
+    uint32_t configure_serial;
+    bool sized;
     unsigned advertised,created,failed,releases;
 };
 
@@ -29,6 +33,8 @@ static void global(void *data,struct wl_registry *reg,uint32_t name,const char *
         zwp_linux_dmabuf_v1_add_listener(s->factory,&factory_listener,s);
     } else if(!strcmp(interface,wl_compositor_interface.name)&&version==1&&!s->compositor) {
         s->compositor=wl_registry_bind(reg,name,&wl_compositor_interface,1);
+    } else if(!strcmp(interface,xdg_wm_base_interface.name)&&version==1&&!s->wm) {
+        s->wm=wl_registry_bind(reg,name,&xdg_wm_base_interface,1);
     }
 }
 static void removed(void *data,struct wl_registry *reg,uint32_t name) {
@@ -49,9 +55,22 @@ static void released(void *data,struct wl_buffer *buffer) {
     (void)buffer;
     struct client_state *s=data;
     ++s->releases;
-    printf("SUPRA_DMABUF_CLIENT_RELEASE=surface-commit\n");
+    printf("SUPRA_DMABUF_CLIENT_RELEASE=%s\n",s->wm?"xdg-lease":"surface-commit");
 }
 static const struct wl_buffer_listener buffer_listener={.release=released};
+
+static void configured(void *data,struct xdg_surface *surface,uint32_t serial) {
+    struct client_state *s=data;
+    s->configure_serial=serial;
+    xdg_surface_ack_configure(surface,serial);
+}
+static const struct xdg_surface_listener xdg_listener={.configure=configured};
+static void top_configured(void *data,struct xdg_toplevel *top,int32_t w,int32_t h,struct wl_array *states) {
+    (void)top;(void)states;
+    struct client_state *s=data;s->sized=w==WIDTH&&h==HEIGHT;
+}
+static void top_closed(void *data,struct xdg_toplevel *top) {(void)data;(void)top;}
+static const struct xdg_toplevel_listener top_listener={.configure=top_configured,.close=top_closed};
 
 #define CHECK(expr) do {if(!(expr)){fprintf(stderr,"dmabuf client %s line %d: %s errno=%d\n",case_name(mode),__LINE__,#expr,errno);goto done;}}while(0)
 int client_run(int socket,const char *node,enum lab_case mode) {
@@ -87,7 +106,8 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     reg=wl_display_get_registry(display);
     CHECK(reg&&wl_registry_add_listener(reg,&registry_listener,&s)==0);
     CHECK(wl_display_roundtrip(display)>=0&&s.factory);
-    CHECK((s.compositor!=NULL)==(mode==SURFACE_COMMIT));
+    CHECK((s.compositor!=NULL)==(mode==SURFACE_COMMIT||mode==XDG_LEASE));
+    CHECK((s.wm!=NULL)==(mode==XDG_LEASE));
     CHECK(wl_display_roundtrip(display)>=0&&s.advertised==1);
     params=zwp_linux_dmabuf_v1_create_params(s.factory);
     CHECK(params&&zwp_linux_buffer_params_v1_add_listener(params,&params_listener,&s)==0);
@@ -110,14 +130,27 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     CHECK(close(fd)==0);fd=-1;
     CHECK(close(drm)==0);drm=-1;
     printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
-    if(mode==SURFACE_COMMIT) {
+    if(mode==SURFACE_COMMIT||mode==XDG_LEASE) {
         CHECK(wl_buffer_add_listener(s.buffer,&buffer_listener,&s)==0);
         struct wl_surface *surface=wl_compositor_create_surface(s.compositor);
         CHECK(surface);
+        struct xdg_surface *xdg=NULL;
+        struct xdg_toplevel *top=NULL;
+        if(mode==XDG_LEASE) {
+            xdg=xdg_wm_base_get_xdg_surface(s.wm,surface);
+            CHECK(xdg&&xdg_surface_add_listener(xdg,&xdg_listener,&s)==0);
+            top=xdg_surface_get_toplevel(xdg);
+            CHECK(top&&xdg_toplevel_add_listener(top,&top_listener,&s)==0);
+            wl_surface_commit(surface);
+            CHECK(wl_display_roundtrip(display)>=0&&s.configure_serial&&s.sized);
+        }
         wl_surface_attach(surface,s.buffer,0,0);
         wl_surface_commit(surface);
         CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
+        if(top)xdg_toplevel_destroy(top);
+        if(xdg)xdg_surface_destroy(xdg);
         wl_surface_destroy(surface);
+        if(s.wm){xdg_wm_base_destroy(s.wm);s.wm=NULL;}
         wl_compositor_destroy(s.compositor);s.compositor=NULL;
     }
     if(mode!=BAD_STRIDE) {

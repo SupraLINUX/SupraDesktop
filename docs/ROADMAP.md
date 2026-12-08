@@ -120,3 +120,5 @@ Virtual DRM capability PASS. Real linux-dmabuf v3 create/create_immed fd transfe
 M02 DMA-BUF fd transfer at d2a2ff8 VERIFIED ([46924392737](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46924392737)), 16384 retained bytes. New bounded bare wl_surface commit/CPU consumption/release subgate IMPLEMENTED pending CI; not canonical Rust commit integration, presentation, explicit synchronization or GPU. No milestone completion claim.
 
 M02 bare DMA-BUF wl_surface commit and CPU consumption/wire release VERIFIED at 207e214 ([47992427311](https://github.com/SupraLINUX/SupraDesktop/actions/runs/47992427311)), 8192 committed CPU bytes. Canonical Rust lease integration, presentation, explicit sync and GPU NOT_RUN. No milestone completion claim.
+
+M02 real XDG DMA-BUF canonical AsyncCoordinator OwnedFd lease subgate IMPLEMENTED pending CI; no persistent compositor, explicit sync, GPU or presentation claim.

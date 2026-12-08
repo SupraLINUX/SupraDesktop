@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include "dmabuf_fixture.h"
 #include "linux-dmabuf-server.h"
+#include "xdg-shell-server.h"
 #include <wayland-server.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -15,7 +17,9 @@ struct lab {
     size_t size;
     unsigned params_created,params_destroyed,created,destroyed,rejected;
     bool gone;
-    struct wl_resource *buffer, *surface;
+    struct wl_resource *buffer, *surface, *xdg, *top;
+    uint32_t serial;
+    bool acked;
     unsigned attached, commits, releases, surface_destroyed;
     struct wl_listener disconnect;
 };
@@ -141,6 +145,29 @@ static bool verify_bytes(struct lab *lab,const char *marker) {
     if(ok)printf("SUPRA_DMABUF_%s=%s:%zu\n",marker,case_name(lab->mode),lab->size);
     return ok;
 }
+// Real XDG v1 initial configure/ack and descriptor-backed canonical lease
+// are deliberately isolated from the previous bare surface case.
+#include "dmabuf_xdg_role.h"
+
+static bool canonical_lease(struct lab *lab) {
+    char surface[16],buffer[16],serial[16],size[32];
+    snprintf(surface,sizeof surface,"%u",wl_resource_get_id(lab->surface));
+    snprintf(buffer,sizeof buffer,"%u",wl_resource_get_id(lab->buffer));
+    snprintf(serial,sizeof serial,"%u",lab->serial);
+    snprintf(size,sizeof size,"%zu",lab->size);
+    fflush(stdout);
+    pid_t pid=fork();
+    if(pid==0) {
+        if(dup2(lab->retained,STDIN_FILENO)<0)_exit(125);
+        execl("/supra-lab","supra-lab","--dmabuf-lease",surface,buffer,serial,size,(char*)NULL);
+        _exit(126);
+    }
+    if(pid<0)return false;
+    int status;
+    pid_t result;
+    do {result=waitpid(pid,&status,0);} while(result<0&&errno==EINTR);
+    return result==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
 // Bare wl_surface v1 only in the dedicated controlled commit case.
 // No role, presentation, scene mutation or general client support.
 static void surface_destroyed(struct wl_resource *r) {
@@ -150,7 +177,8 @@ static void surface_destroyed(struct wl_resource *r) {
 }
 static void surface_attach(struct wl_client *c,struct wl_resource *r,struct wl_resource *b,int32_t x,int32_t y) {
     struct lab *lab=wl_resource_get_user_data(r);
-    if(!b||b!=lab->buffer||x||y||lab->attached||lab->commits) {
+    if(!b||b!=lab->buffer||x||y||lab->attached||lab->commits||
+       (lab->mode==XDG_LEASE&&(!lab->acked||!lab->top))) {
         wl_client_post_implementation_error(c,"unexpected controlled attachment");return;
     }
     ++lab->attached;
@@ -158,7 +186,17 @@ static void surface_attach(struct wl_client *c,struct wl_resource *r,struct wl_r
 }
 static void surface_commit(struct wl_client *c,struct wl_resource *r) {
     struct lab *lab=wl_resource_get_user_data(r);
-    if(lab->attached!=1||lab->commits||!lab->buffer) {
+    if(lab->mode==XDG_LEASE&&!lab->serial&&!lab->attached&&lab->top) {
+        struct wl_array states;wl_array_init(&states);
+        xdg_toplevel_send_configure(lab->top,WIDTH,HEIGHT,&states);
+        wl_array_release(&states);
+        lab->serial=wl_display_next_serial(wl_client_get_display(c));
+        xdg_surface_send_configure(lab->xdg,lab->serial);
+        printf("SUPRA_DMABUF_XDG_CONFIGURE=xdg-lease:%u\n",lab->serial);
+        return;
+    }
+    if(lab->attached!=1||lab->commits||!lab->buffer||
+       (lab->mode==XDG_LEASE&&!lab->acked)) {
         wl_client_post_implementation_error(c,"unexpected controlled commit");return;
     }
     ++lab->commits;
@@ -167,7 +205,8 @@ static void surface_commit(struct wl_client *c,struct wl_resource *r) {
     // The fixture intentionally never reads client storage for this commit
     // after release. The later retained read is a distinct lifetime probe;
     // the controlled producer is already gone and cannot reuse the bytes.
-    if(!verify_bytes(lab,"COMMITTED_BYTES")) {
+    bool consumed=lab->mode==XDG_LEASE?canonical_lease(lab):verify_bytes(lab,"COMMITTED_BYTES");
+    if(!consumed) {
         wl_client_post_implementation_error(c,"committed byte mismatch");return;
     }
     wl_buffer_send_release(lab->buffer);
@@ -214,7 +253,8 @@ static bool run_case(const char *node,enum lab_case mode) {
     if(lab.drm<0)goto done;
     display=wl_display_create();
     if(!display||!wl_global_create(display,&zwp_linux_dmabuf_v1_interface,3,&lab,bind_factory))goto done;
-    if(mode==SURFACE_COMMIT&&!wl_global_create(display,&wl_compositor_interface,1,&lab,bind_compositor))goto done;
+    if((mode==SURFACE_COMMIT||mode==XDG_LEASE)&&!wl_global_create(display,&wl_compositor_interface,1,&lab,bind_compositor))goto done;
+    if(mode==XDG_LEASE&&!wl_global_create(display,&xdg_wm_base_interface,1,&lab,bind_xdg))goto done;
     struct wl_client *c=wl_client_create(display,pair[0]);
     if(!c)goto done;
     pair[0]=-1;
@@ -240,9 +280,10 @@ static bool run_case(const char *node,enum lab_case mode) {
     if(mode==BAD_STRIDE)
         ok=lab.rejected==1&&lab.created==0&&lab.destroyed==0&&lab.retained<0;
     else {
-        bool commit_ok=mode==SURFACE_COMMIT?
+        bool commit_ok=(mode==SURFACE_COMMIT||mode==XDG_LEASE)?
             lab.attached==1&&lab.commits==1&&lab.releases==1&&lab.surface_destroyed==1:
             lab.attached==0&&lab.commits==0&&lab.releases==0&&lab.surface_destroyed==0;
+        if(mode==XDG_LEASE)commit_ok=commit_ok&&lab.serial&&lab.acked&&!lab.top&&!lab.xdg;
         ok=commit_ok&&lab.rejected==0&&lab.created==1&&lab.destroyed==1&&lab.retained>=0&&verify_bytes(&lab,"RETAINED_BYTES");
     }
 done:
@@ -255,9 +296,17 @@ done:
     return ok;
 }
 int main(int argc,char **argv) {
-    if(argc!=2)return 2;
     setvbuf(stdout,NULL,_IOLBF,0);
-    for(enum lab_case mode=ASYNC_CREATE;mode<=SURFACE_COMMIT;mode++)
+    if(argc==3&&!strcmp(argv[1],"--read-lease")) {
+        char *end=NULL;
+        errno=0;
+        unsigned long n=strtoul(argv[2],&end,10);
+        if(errno||!end||*end||n<WIDTH*HEIGHT*4u||n>MAX_BYTES)return 2;
+        struct lab lab={.mode=XDG_LEASE,.retained=STDIN_FILENO,.size=(size_t)n};
+        return verify_bytes(&lab,"COMMITTED_BYTES")?0:1;
+    }
+    if(argc!=2)return 2;
+    for(enum lab_case mode=ASYNC_CREATE;mode<=XDG_LEASE;mode++)
         if(!run_case(argv[1],mode))return 1;
     return 0;
 }
