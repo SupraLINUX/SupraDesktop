@@ -2,6 +2,8 @@
 #include "dmabuf_fixture.h"
 #include "linux-dmabuf-client.h"
 #include "xdg-shell-client.h"
+#include "linux-drm-syncobj-client.h"
+#include "dmabuf_syncobj.h"
 #include <wayland-client.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -12,6 +14,7 @@ struct client_state {
     struct wl_buffer *buffer;
     struct wl_compositor *compositor;
     struct xdg_wm_base *wm;
+    struct wp_linux_drm_syncobj_manager_v1 *manager;
     uint32_t configure_serial;
     bool sized;
     unsigned advertised,created,failed,releases;
@@ -35,6 +38,8 @@ static void global(void *data,struct wl_registry *reg,uint32_t name,const char *
         s->compositor=wl_registry_bind(reg,name,&wl_compositor_interface,1);
     } else if(!strcmp(interface,xdg_wm_base_interface.name)&&version==1&&!s->wm) {
         s->wm=wl_registry_bind(reg,name,&xdg_wm_base_interface,1);
+    } else if(!strcmp(interface,wp_linux_drm_syncobj_manager_v1_interface.name)&&version==1&&!s->manager) {
+        s->manager=wl_registry_bind(reg,name,&wp_linux_drm_syncobj_manager_v1_interface,1);
     }
 }
 static void removed(void *data,struct wl_registry *reg,uint32_t name) {
@@ -75,7 +80,8 @@ static const struct xdg_toplevel_listener top_listener={.configure=top_configure
 #define CHECK(expr) do {if(!(expr)){fprintf(stderr,"dmabuf client %s line %d: %s errno=%d\n",case_name(mode),__LINE__,#expr,errno);goto done;}}while(0)
 int client_run(int socket,const char *node,enum lab_case mode) {
     int rc=1,drm=-1,fd=-1;
-    uint32_t handle=0;
+    uint32_t handle=0,sync_handle=0;
+    int sync_fd=-1;
     void *mapping=MAP_FAILED;
     size_t size=0;
     struct wl_display *display=NULL;
@@ -106,8 +112,9 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     reg=wl_display_get_registry(display);
     CHECK(reg&&wl_registry_add_listener(reg,&registry_listener,&s)==0);
     CHECK(wl_display_roundtrip(display)>=0&&s.factory);
-    CHECK((s.compositor!=NULL)==(mode==SURFACE_COMMIT||mode==XDG_LEASE));
-    CHECK((s.wm!=NULL)==(mode==XDG_LEASE));
+    CHECK((s.compositor!=NULL)==(mode==SURFACE_COMMIT||has_xdg(mode)));
+    CHECK((s.wm!=NULL)==has_xdg(mode));
+    CHECK((s.manager!=NULL)==(mode==EXPLICIT_SYNC));
     CHECK(wl_display_roundtrip(display)>=0&&s.advertised==1);
     params=zwp_linux_dmabuf_v1_create_params(s.factory);
     CHECK(params&&zwp_linux_buffer_params_v1_add_listener(params,&params_listener,&s)==0);
@@ -128,15 +135,15 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     }
     CHECK(close_gem(drm,handle));handle=0;
     CHECK(close(fd)==0);fd=-1;
-    CHECK(close(drm)==0);drm=-1;
+    if(mode!=EXPLICIT_SYNC){CHECK(close(drm)==0);drm=-1;}
     printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
-    if(mode==SURFACE_COMMIT||mode==XDG_LEASE) {
+    if(mode==SURFACE_COMMIT||has_xdg(mode)) {
         CHECK(wl_buffer_add_listener(s.buffer,&buffer_listener,&s)==0);
         struct wl_surface *surface=wl_compositor_create_surface(s.compositor);
         CHECK(surface);
         struct xdg_surface *xdg=NULL;
         struct xdg_toplevel *top=NULL;
-        if(mode==XDG_LEASE) {
+        if(has_xdg(mode)) {
             xdg=xdg_wm_base_get_xdg_surface(s.wm,surface);
             CHECK(xdg&&xdg_surface_add_listener(xdg,&xdg_listener,&s)==0);
             top=xdg_surface_get_toplevel(xdg);
@@ -144,9 +151,40 @@ int client_run(int socket,const char *node,enum lab_case mode) {
             wl_surface_commit(surface);
             CHECK(wl_display_roundtrip(display)>=0&&s.configure_serial&&s.sized);
         }
+        struct wp_linux_drm_syncobj_surface_v1 *sync_surface=NULL;
+        struct wp_linux_drm_syncobj_timeline_v1 *timeline=NULL;
+        if(mode==EXPLICIT_SYNC) {
+            struct drm_syncobj_create create={0};
+            CHECK(drm_call(drm,DRM_IOCTL_SYNCOBJ_CREATE,&create)==0&&create.handle);
+            sync_handle=create.handle;
+            CHECK(point_signal(drm,sync_handle,1));
+            struct drm_syncobj_handle exported={.handle=sync_handle,.fd=-1};
+            CHECK(drm_call(drm,DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD,&exported)==0&&exported.fd>=0);
+            sync_fd=exported.fd;
+            timeline=wp_linux_drm_syncobj_manager_v1_import_timeline(s.manager,sync_fd);
+            CHECK(timeline&&close(sync_fd)==0);sync_fd=-1;
+            sync_surface=wp_linux_drm_syncobj_manager_v1_get_surface(s.manager,surface);
+            CHECK(sync_surface);
+            wp_linux_drm_syncobj_surface_v1_set_acquire_point(sync_surface,timeline,1,2);
+            wp_linux_drm_syncobj_surface_v1_set_release_point(sync_surface,timeline,1,3);
+        }
         wl_surface_attach(surface,s.buffer,0,0);
         wl_surface_commit(surface);
-        CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
+        if(mode==EXPLICIT_SYNC) {
+            // Roundtrip must return even though acquisition is unsignalled.
+            CHECK(wl_display_roundtrip(display)>=0&&s.releases==0);
+            CHECK(point_wait(drm,sync_handle,RELEASE_POINT,1000000LL)<0&&errno==ETIME);
+            printf("SUPRA_DMABUF_CLIENT_SIGNAL=explicit-sync\n");
+            CHECK(point_signal(drm,sync_handle,ACQUIRE_POINT));
+            CHECK(point_wait(drm,sync_handle,RELEASE_POINT,2000000000LL)==0);
+            CHECK(wl_display_roundtrip(display)>=0&&s.releases==0);
+            printf("SUPRA_DMABUF_CLIENT_POINT=explicit-sync\n");
+            wp_linux_drm_syncobj_surface_v1_destroy(sync_surface);
+            wp_linux_drm_syncobj_timeline_v1_destroy(timeline);
+            wp_linux_drm_syncobj_manager_v1_destroy(s.manager);
+            CHECK(point_destroy(drm,sync_handle));sync_handle=0;
+            CHECK(close(drm)==0);drm=-1;
+        } else CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
         if(top)xdg_toplevel_destroy(top);
         if(xdg)xdg_surface_destroy(xdg);
         wl_surface_destroy(surface);
@@ -165,6 +203,8 @@ done:
     if(mapping!=MAP_FAILED)munmap(mapping,size);
     if(handle&&drm>=0)close_gem(drm,handle);
     if(fd>=0)close(fd);
+    if(sync_fd>=0)close(sync_fd);
+    if(sync_handle&&drm>=0)point_destroy(drm,sync_handle);
     if(drm>=0)close(drm);
     if(display)wl_display_disconnect(display);
     else if(socket>=0)close(socket);

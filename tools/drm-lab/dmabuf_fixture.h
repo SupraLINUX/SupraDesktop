@@ -14,10 +14,11 @@
 #include <unistd.h>
 
 enum { WIDTH=64, HEIGHT=32, MAX_BYTES=8*1024*1024 };
-enum lab_case { ASYNC_CREATE, IMMEDIATE_CREATE, BAD_STRIDE, SURFACE_COMMIT, XDG_LEASE };
+enum lab_case { ASYNC_CREATE, IMMEDIATE_CREATE, BAD_STRIDE, SURFACE_COMMIT, XDG_LEASE, EXPLICIT_SYNC };
 static inline const char *case_name(enum lab_case c) {
-    return c==ASYNC_CREATE?"async":c==IMMEDIATE_CREATE?"immediate":c==BAD_STRIDE?"bad-stride":c==SURFACE_COMMIT?"surface-commit":"xdg-lease";
+    return c==ASYNC_CREATE?"async":c==IMMEDIATE_CREATE?"immediate":c==BAD_STRIDE?"bad-stride":c==SURFACE_COMMIT?"surface-commit":c==XDG_LEASE?"xdg-lease":"explicit-sync";
 }
+static inline bool has_xdg(enum lab_case c) { return c==XDG_LEASE||c==EXPLICIT_SYNC; }
 static inline int drm_call(int fd,unsigned long request,void *arg) {
     int rc;
     do {rc=ioctl(fd,request,arg);} while(rc<0&&errno==EINTR);

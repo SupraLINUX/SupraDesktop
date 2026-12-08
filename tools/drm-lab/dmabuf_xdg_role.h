@@ -24,7 +24,7 @@ static void ack_configure(struct wl_client *c,struct wl_resource *r,uint32_t ser
         wl_client_post_implementation_error(c,"wrong fixture configure");return;
     }
     lab->acked=true;
-    printf("SUPRA_DMABUF_XDG_ACK=xdg-lease:%u\n",serial);
+    printf("SUPRA_DMABUF_XDG_ACK=%s:%u\n",case_name(lab->mode),serial);
 }
 static void destroy_xdg(struct wl_client *c,struct wl_resource *r) {
     struct lab *lab=wl_resource_get_user_data(r);

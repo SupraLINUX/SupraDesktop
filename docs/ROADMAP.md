@@ -124,3 +124,5 @@ M02 bare DMA-BUF wl_surface commit and CPU consumption/wire release VERIFIED at 
 M02 real XDG DMA-BUF canonical AsyncCoordinator OwnedFd lease subgate IMPLEMENTED pending CI; no persistent compositor, explicit sync, GPU or presentation claim.
 
 M02 XDG real DMA-BUF OwnedFd canonical lease and release VERIFIED at b13cfc6 ([48124749305](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48124749305), job 147684636407), 8192 lease bytes and all five cases PASS. Rust CI PASS. Persistent compositor, explicit sync, GPU and presentation NOT_RUN. No milestone completion claim.
+
+M02 previous real DMA-BUF, Rust, ingress and optical regressions PASS at b13cfc6. Explicit syncobj v1 single-commit CPU-signalled timeline and canonical lease subgate IMPLEMENTED pending CI; not GPU fences/presentation or full protocol support.

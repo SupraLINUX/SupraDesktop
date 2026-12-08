@@ -14,8 +14,13 @@ xdg="$protocol_dir/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$xdg" "$work/xdg-shell-client.h"
 wayland-scanner server-header "$xdg" "$work/xdg-shell-server.h"
 wayland-scanner private-code "$xdg" "$work/xdg-shell-protocol.c"
+syncobj="$protocol_dir/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml"
+test -f "$syncobj"
+wayland-scanner client-header "$syncobj" "$work/linux-drm-syncobj-client.h"
+wayland-scanner server-header "$syncobj" "$work/linux-drm-syncobj-server.h"
+wayland-scanner private-code "$syncobj" "$work/linux-drm-syncobj-protocol.c"
 cc -std=c11 -Wall -Wextra -Werror -O2 -I"$work" -I/usr/include/libdrm \
-    tools/drm-lab/dmabuf_client.c tools/drm-lab/dmabuf_server.c "$work/linux-dmabuf-protocol.c" "$work/xdg-shell-protocol.c" \
+    tools/drm-lab/dmabuf_client.c tools/drm-lab/dmabuf_server.c "$work/linux-dmabuf-protocol.c" "$work/xdg-shell-protocol.c" "$work/linux-drm-syncobj-protocol.c" \
     $(pkg-config --cflags --libs wayland-client wayland-server) -o "$stage/dmabuf"
 ldd "$stage/dmabuf" > "$out/dmabuf-ldd.txt"
 if grep -q 'not found' "$out/dmabuf-ldd.txt"; then exit 1; fi
@@ -31,3 +36,5 @@ if grep -q 'not found' "$out/dmabuf-rust-ldd.txt"; then exit 1; fi
 while read -r path; do cp -L --parents "$path" "$stage"; done < <(awk '{for(i=1;i<=NF;i++)if($i~/^\//){print $i;break}}' "$out/dmabuf-rust-ldd.txt")
 rustc --version >> "$out/versions.txt"
 sha256sum "$xdg" >> "$out/dmabuf-protocol.sha256"
+
+sha256sum "$syncobj" >> "$out/dmabuf-protocol.sha256"
