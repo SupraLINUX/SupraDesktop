@@ -15,6 +15,8 @@ struct lab {
     size_t size;
     unsigned params_created,params_destroyed,created,destroyed,rejected;
     bool gone;
+    struct wl_resource *buffer, *surface;
+    unsigned attached, commits, releases, surface_destroyed;
     struct wl_listener disconnect;
 };
 struct params {
@@ -29,6 +31,7 @@ static void destroy_request(struct wl_client *c,struct wl_resource *r) {
 }
 static void buffer_destroy(struct wl_resource *r) {
     struct lab *lab=wl_resource_get_user_data(r);
+    lab->buffer=NULL;
     ++lab->destroyed;
     printf("SUPRA_DMABUF_RESOURCE_DESTROY=%s\n",case_name(lab->mode));
 }
@@ -84,6 +87,7 @@ static void make_buffer(struct wl_client *c,struct wl_resource *r,uint32_t id,in
     if(!buffer){wl_client_post_no_memory(c);return;}
     lab->retained=p->fd;p->fd=-1;lab->size=(size_t)end;
     wl_resource_set_implementation(buffer,&buffer_impl,lab,buffer_destroy);
+    lab->buffer=buffer;
     ++lab->created;
     printf("SUPRA_DMABUF_IMPORTED=%s:%zu:%u\n",case_name(lab->mode),lab->size,id!=0);
     if(id==0)zwp_linux_buffer_params_v1_send_created(r,buffer);
@@ -124,7 +128,7 @@ static void disconnected(struct wl_listener *listener,void *data) {
     lab->gone=true;
     wl_list_remove(&listener->link);
 }
-static bool verify_bytes(struct lab *lab) {
+static bool verify_bytes(struct lab *lab,const char *marker) {
     void *map=mmap(NULL,lab->size,PROT_READ,MAP_SHARED,lab->retained,0);
     if(map==MAP_FAILED)return false;
     bool ok=sync_cpu(lab->retained,DMA_BUF_SYNC_START|DMA_BUF_SYNC_READ);
@@ -134,8 +138,61 @@ static bool verify_bytes(struct lab *lab) {
         ok=sync_cpu(lab->retained,DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ)&&mismatches==0;
     }
     munmap(map,lab->size);
-    if(ok)printf("SUPRA_DMABUF_RETAINED_BYTES=%s:%zu\n",case_name(lab->mode),lab->size);
+    if(ok)printf("SUPRA_DMABUF_%s=%s:%zu\n",marker,case_name(lab->mode),lab->size);
     return ok;
+}
+// Bare wl_surface v1 only in the dedicated controlled commit case.
+// No role, presentation, scene mutation or general client support.
+static void surface_destroyed(struct wl_resource *r) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    lab->surface=NULL;
+    ++lab->surface_destroyed;
+}
+static void surface_attach(struct wl_client *c,struct wl_resource *r,struct wl_resource *b,int32_t x,int32_t y) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    if(!b||b!=lab->buffer||x||y||lab->attached||lab->commits) {
+        wl_client_post_implementation_error(c,"unexpected controlled attachment");return;
+    }
+    ++lab->attached;
+    printf("SUPRA_DMABUF_SURFACE_ATTACH=%s\n",case_name(lab->mode));
+}
+static void surface_commit(struct wl_client *c,struct wl_resource *r) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    if(lab->attached!=1||lab->commits||!lab->buffer) {
+        wl_client_post_implementation_error(c,"unexpected controlled commit");return;
+    }
+    ++lab->commits;
+    printf("SUPRA_DMABUF_SURFACE_COMMIT=%s\n",case_name(lab->mode));
+    // CPU reads are synchronous and bracketed with DMA_BUF_IOCTL_SYNC.
+    // The fixture intentionally never reads client storage for this commit
+    // after release. The later retained read is a distinct lifetime probe;
+    // the controlled producer is already gone and cannot reuse the bytes.
+    if(!verify_bytes(lab,"COMMITTED_BYTES")) {
+        wl_client_post_implementation_error(c,"committed byte mismatch");return;
+    }
+    wl_buffer_send_release(lab->buffer);
+    ++lab->releases;
+    printf("SUPRA_DMABUF_RELEASE=%s\n",case_name(lab->mode));
+}
+static const struct wl_surface_interface surface_impl={
+    .destroy=destroy_request,.attach=surface_attach,.commit=surface_commit
+};
+static void create_surface(struct wl_client *c,struct wl_resource *r,uint32_t id) {
+    struct lab *lab=wl_resource_get_user_data(r);
+    if(lab->surface||lab->surface_destroyed) {
+        wl_client_post_implementation_error(c,"one fixture surface only");return;
+    }
+    struct wl_resource *surface=wl_resource_create(c,&wl_surface_interface,1,id);
+    if(!surface){wl_client_post_no_memory(c);return;}
+    lab->surface=surface;
+    wl_resource_set_implementation(surface,&surface_impl,lab,surface_destroyed);
+}
+static const struct wl_compositor_interface compositor_impl={.create_surface=create_surface};
+static void bind_compositor(struct wl_client *c,void *data,uint32_t version,uint32_t id) {
+    (void)version;
+    struct wl_resource *r=wl_resource_create(c,&wl_compositor_interface,1,id);
+    if(!r){wl_client_post_no_memory(c);return;}
+    wl_resource_set_implementation(r,&compositor_impl,data,NULL);
 }
 static bool run_case(const char *node,enum lab_case mode) {
     int pair[2];
@@ -157,6 +214,7 @@ static bool run_case(const char *node,enum lab_case mode) {
     if(lab.drm<0)goto done;
     display=wl_display_create();
     if(!display||!wl_global_create(display,&zwp_linux_dmabuf_v1_interface,3,&lab,bind_factory))goto done;
+    if(mode==SURFACE_COMMIT&&!wl_global_create(display,&wl_compositor_interface,1,&lab,bind_compositor))goto done;
     struct wl_client *c=wl_client_create(display,pair[0]);
     if(!c)goto done;
     pair[0]=-1;
@@ -181,8 +239,12 @@ static bool run_case(const char *node,enum lab_case mode) {
     printf("SUPRA_DMABUF_CLIENT_GONE=%s\n",case_name(mode));
     if(mode==BAD_STRIDE)
         ok=lab.rejected==1&&lab.created==0&&lab.destroyed==0&&lab.retained<0;
-    else
-        ok=lab.rejected==0&&lab.created==1&&lab.destroyed==1&&lab.retained>=0&&verify_bytes(&lab);
+    else {
+        bool commit_ok=mode==SURFACE_COMMIT?
+            lab.attached==1&&lab.commits==1&&lab.releases==1&&lab.surface_destroyed==1:
+            lab.attached==0&&lab.commits==0&&lab.releases==0&&lab.surface_destroyed==0;
+        ok=commit_ok&&lab.rejected==0&&lab.created==1&&lab.destroyed==1&&lab.retained>=0&&verify_bytes(&lab,"RETAINED_BYTES");
+    }
 done:
     if(!waited){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR){}}
     if(display){wl_display_destroy_clients(display);wl_display_destroy(display);}
@@ -195,7 +257,7 @@ done:
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     setvbuf(stdout,NULL,_IOLBF,0);
-    for(enum lab_case mode=ASYNC_CREATE;mode<=BAD_STRIDE;mode++)
+    for(enum lab_case mode=ASYNC_CREATE;mode<=SURFACE_COMMIT;mode++)
         if(!run_case(argv[1],mode))return 1;
     return 0;
 }

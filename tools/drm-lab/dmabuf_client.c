@@ -9,7 +9,8 @@
 struct client_state {
     struct zwp_linux_dmabuf_v1 *factory;
     struct wl_buffer *buffer;
-    unsigned advertised,created,failed;
+    struct wl_compositor *compositor;
+    unsigned advertised,created,failed,releases;
 };
 
 static void format(void *data,struct zwp_linux_dmabuf_v1 *factory,uint32_t value) {
@@ -26,6 +27,8 @@ static void global(void *data,struct wl_registry *reg,uint32_t name,const char *
     if(!strcmp(interface,zwp_linux_dmabuf_v1_interface.name)&&version==3&&!s->factory) {
         s->factory=wl_registry_bind(reg,name,&zwp_linux_dmabuf_v1_interface,3);
         zwp_linux_dmabuf_v1_add_listener(s->factory,&factory_listener,s);
+    } else if(!strcmp(interface,wl_compositor_interface.name)&&version==1&&!s->compositor) {
+        s->compositor=wl_registry_bind(reg,name,&wl_compositor_interface,1);
     }
 }
 static void removed(void *data,struct wl_registry *reg,uint32_t name) {
@@ -41,6 +44,14 @@ static void failed(void *data,struct zwp_linux_buffer_params_v1 *params) {
     struct client_state *s=data;++s->failed;
 }
 static const struct zwp_linux_buffer_params_v1_listener params_listener={.created=created,.failed=failed};
+
+static void released(void *data,struct wl_buffer *buffer) {
+    (void)buffer;
+    struct client_state *s=data;
+    ++s->releases;
+    printf("SUPRA_DMABUF_CLIENT_RELEASE=surface-commit\n");
+}
+static const struct wl_buffer_listener buffer_listener={.release=released};
 
 #define CHECK(expr) do {if(!(expr)){fprintf(stderr,"dmabuf client %s line %d: %s errno=%d\n",case_name(mode),__LINE__,#expr,errno);goto done;}}while(0)
 int client_run(int socket,const char *node,enum lab_case mode) {
@@ -76,6 +87,7 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     reg=wl_display_get_registry(display);
     CHECK(reg&&wl_registry_add_listener(reg,&registry_listener,&s)==0);
     CHECK(wl_display_roundtrip(display)>=0&&s.factory);
+    CHECK((s.compositor!=NULL)==(mode==SURFACE_COMMIT));
     CHECK(wl_display_roundtrip(display)>=0&&s.advertised==1);
     params=zwp_linux_dmabuf_v1_create_params(s.factory);
     CHECK(params&&zwp_linux_buffer_params_v1_add_listener(params,&params_listener,&s)==0);
@@ -92,12 +104,22 @@ int client_run(int socket,const char *node,enum lab_case mode) {
               error==ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS&&!s.buffer&&!s.created&&!s.failed);
         printf("SUPRA_DMABUF_CLIENT_ERROR=bad-stride:%u\n",error);
     } else {
-        CHECK(roundtrip>=0&&s.buffer&&s.failed==0&&s.created==(mode==ASYNC_CREATE?1u:0u));
+        CHECK(roundtrip>=0&&s.buffer&&s.failed==0&&s.created==(mode==IMMEDIATE_CREATE?0u:1u));
     }
     CHECK(close_gem(drm,handle));handle=0;
     CHECK(close(fd)==0);fd=-1;
     CHECK(close(drm)==0);drm=-1;
     printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
+    if(mode==SURFACE_COMMIT) {
+        CHECK(wl_buffer_add_listener(s.buffer,&buffer_listener,&s)==0);
+        struct wl_surface *surface=wl_compositor_create_surface(s.compositor);
+        CHECK(surface);
+        wl_surface_attach(surface,s.buffer,0,0);
+        wl_surface_commit(surface);
+        CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
+        wl_surface_destroy(surface);
+        wl_compositor_destroy(s.compositor);s.compositor=NULL;
+    }
     if(mode!=BAD_STRIDE) {
         zwp_linux_buffer_params_v1_destroy(params);params=NULL;
         wl_buffer_destroy(s.buffer);s.buffer=NULL;
