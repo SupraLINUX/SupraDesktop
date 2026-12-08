@@ -118,3 +118,5 @@ Virtual DRM capability gate 46907961397 PASS at 975ab2f: actual PRIME export/imp
 Virtual DRM capability PASS. Real linux-dmabuf v3 create/create_immed fd transfer and retained backing subgate IMPLEMENTED pending CI. Surface commit and explicit sync NOT_RUN; no M02 completion claim.
 
 M02 DMA-BUF fd transfer at d2a2ff8 VERIFIED ([46924392737](https://github.com/SupraLINUX/SupraDesktop/actions/runs/46924392737)), 16384 retained bytes. New bounded bare wl_surface commit/CPU consumption/release subgate IMPLEMENTED pending CI; not canonical Rust commit integration, presentation, explicit synchronization or GPU. No milestone completion claim.
+
+M02 bare DMA-BUF wl_surface commit and CPU consumption/wire release VERIFIED at 207e214 ([47992427311](https://github.com/SupraLINUX/SupraDesktop/actions/runs/47992427311)), 8192 committed CPU bytes. Canonical Rust lease integration, presentation, explicit sync and GPU NOT_RUN. No milestone completion claim.
