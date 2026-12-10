@@ -1,0 +1,33 @@
+name: Dynamic Wayland transport candidate lab
+on:
+  push:
+    branches: ['research/m01-graphics-validation']
+    paths: ['tools/dynamic-transport-lab/**', 'crates/supra-window/**', '.github/workflows/dynamic-transport-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install fixture client dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-dev pkg-config
+      - name: Install pinned toolchains
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.88.0 --profile minimal
+      - name: Resolve reviewed graph and run dynamic FD transport
+        run: bash tools/dynamic-transport-lab/build.sh evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dynamic-transport-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

@@ -132,3 +132,5 @@ M02 explicit syncobj v1 CPU timeline VERIFIED at 6483782 ([48141185319](https://
 M02 single persistent canonical Rust worker across two real XDG commits and buffer rewrite VERIFIED at ea13493 ([48436890567](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48436890567)), all seven cases PASS. Multi-client persistent transport, device fences and presentation NOT_RUN; no milestone completion claim.
 
 M02 single-display two-client real DMA-BUF canonical ownership/lifecycle subgate IMPLEMENTED pending CI; no full compositor or GPU milestone claim.
+
+M02 eight-case DMA-BUF gate VERIFIED at 4266f70 ([48452656010](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48452656010)), schema 6 separate multiclient 16384 retained/committed bytes, eight scenarios PASS. Device fences, presentation and production import false. First original dynamic transport adapter subgate IMPLEMENTED pending CI, not a full compositor or new production dependency. M02 remains open.
