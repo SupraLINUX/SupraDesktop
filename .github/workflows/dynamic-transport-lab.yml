@@ -17,7 +17,7 @@ jobs:
       - name: Install fixture client dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwayland-dev wayland-protocols pkg-config weston python3-pil libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends libwayland-dev wayland-protocols pkg-config weston python3-pil
       - name: Install pinned toolchains
         run: |
           rustup toolchain install 1.88.0 --profile minimal
