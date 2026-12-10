@@ -126,3 +126,5 @@ M02 real XDG DMA-BUF canonical AsyncCoordinator OwnedFd lease subgate IMPLEMENTE
 M02 XDG real DMA-BUF OwnedFd canonical lease and release VERIFIED at b13cfc6 ([48124749305](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48124749305), job 147684636407), 8192 lease bytes and all five cases PASS. Rust CI PASS. Persistent compositor, explicit sync, GPU and presentation NOT_RUN. No milestone completion claim.
 
 M02 previous real DMA-BUF, Rust, ingress and optical regressions PASS at b13cfc6. Explicit syncobj v1 single-commit CPU-signalled timeline and canonical lease subgate IMPLEMENTED pending CI; not GPU fences/presentation or full protocol support.
+
+M02 explicit syncobj v1 CPU timeline VERIFIED at 6483782 ([48141185319](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48141185319)), six cases PASS. New persistent canonical worker across two real commits with rewritten buffer IMPLEMENTED pending CI; multi-client, GPU fences and presentation NOT_RUN.

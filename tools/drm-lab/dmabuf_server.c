@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 
@@ -26,6 +27,8 @@ struct lab {
     uint32_t sync_handle;
     uint64_t acquire,release;
     bool pending,signalled;
+    int control;
+    pid_t worker;
     unsigned attached, commits, releases, surface_destroyed;
     struct wl_listener disconnect;
 };
@@ -144,7 +147,7 @@ static bool verify_bytes(struct lab *lab,const char *marker) {
     bool ok=sync_cpu(lab->retained,DMA_BUF_SYNC_START|DMA_BUF_SYNC_READ);
     if(ok) {
         size_t mismatches=0;
-        for(size_t i=0;i<lab->size;++i)if(((uint8_t*)map)[i]!=pattern(i,lab->mode))++mismatches;
+        for(size_t i=0;i<lab->size;++i)if(((uint8_t*)map)[i]!=(lab->mode==XDG_PERSISTENT?persistent_pattern(i,lab->commits):pattern(i,lab->mode)))++mismatches;
         ok=sync_cpu(lab->retained,DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ)&&mismatches==0;
     }
     munmap(map,lab->size);
@@ -175,6 +178,7 @@ static bool canonical_lease(struct lab *lab) {
     do {result=waitpid(pid,&status,0);} while(result<0&&errno==EINTR);
     return result==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
+#include "dmabuf_persistent_server.h"
 // Bare wl_surface v1 only in the dedicated controlled commit case.
 // No role, presentation, scene mutation or general client support.
 static void surface_destroyed(struct wl_resource *r) {
@@ -184,7 +188,7 @@ static void surface_destroyed(struct wl_resource *r) {
 }
 static void surface_attach(struct wl_client *c,struct wl_resource *r,struct wl_resource *b,int32_t x,int32_t y) {
     struct lab *lab=wl_resource_get_user_data(r);
-    if(!b||b!=lab->buffer||x||y||lab->attached||lab->commits||
+    if(!b||b!=lab->buffer||x||y||lab->attached!=lab->commits||lab->commits>=(lab->mode==XDG_PERSISTENT?2u:1u)||
        (has_xdg(lab->mode)&&(!lab->acked||!lab->top))) {
         wl_client_post_implementation_error(c,"unexpected controlled attachment");return;
     }
@@ -202,7 +206,7 @@ static void surface_commit(struct wl_client *c,struct wl_resource *r) {
         printf("SUPRA_DMABUF_XDG_CONFIGURE=%s:%u\n",case_name(lab->mode),lab->serial);
         return;
     }
-    if(lab->attached!=1||lab->commits||!lab->buffer||
+    if(lab->attached!=lab->commits+1||lab->commits>=(lab->mode==XDG_PERSISTENT?2u:1u)||!lab->buffer||
        (has_xdg(lab->mode)&&!lab->acked)) {
         wl_client_post_implementation_error(c,"unexpected controlled commit");return;
     }
@@ -222,7 +226,7 @@ static void surface_commit(struct wl_client *c,struct wl_resource *r) {
     // The fixture intentionally never reads client storage for this commit
     // after release. The later retained read is a distinct lifetime probe;
     // the controlled producer is already gone and cannot reuse the bytes.
-    bool consumed=lab->mode==XDG_LEASE?canonical_lease(lab):verify_bytes(lab,"COMMITTED_BYTES");
+    bool consumed=lab->mode==XDG_PERSISTENT?persistent_commit(lab):lab->mode==XDG_LEASE?canonical_lease(lab):verify_bytes(lab,"COMMITTED_BYTES");
     if(!consumed) {
         wl_client_post_implementation_error(c,"committed byte mismatch");return;
     }
@@ -262,7 +266,7 @@ static bool run_case(const char *node,enum lab_case mode) {
     }
     close(pair[1]);
     if(child<0){close(pair[0]);return false;}
-    struct lab lab={.mode=mode,.drm=-1,.retained=-1};
+    struct lab lab={.mode=mode,.drm=-1,.retained=-1,.control=-1};
     struct wl_display *display=NULL;
     bool ok=false,waited=false;
     int status=0;
@@ -312,14 +316,17 @@ static bool run_case(const char *node,enum lab_case mode) {
         ok=lab.rejected==1&&lab.created==0&&lab.destroyed==0&&lab.retained<0;
     else {
         bool commit_ok=(mode==SURFACE_COMMIT||has_xdg(mode))?
-            lab.attached==1&&lab.commits==1&&lab.releases==(mode==EXPLICIT_SYNC?0u:1u)&&lab.surface_destroyed==1:
+            lab.attached==(mode==XDG_PERSISTENT?2u:1u)&&lab.commits==lab.attached&&lab.releases==(mode==EXPLICIT_SYNC?0u:lab.attached)&&lab.surface_destroyed==1:
             lab.attached==0&&lab.commits==0&&lab.releases==0&&lab.surface_destroyed==0;
         if(has_xdg(mode))commit_ok=commit_ok&&lab.serial&&lab.acked&&!lab.top&&!lab.xdg;
+        if(mode==XDG_PERSISTENT)commit_ok=commit_ok&&lab.worker==0&&lab.control<0;
         if(mode==EXPLICIT_SYNC)commit_ok=commit_ok&&lab.signalled&&!lab.pending&&!lab.sync_surface&&!lab.timeline&&lab.sync_handle;
         ok=commit_ok&&lab.rejected==0&&lab.created==1&&lab.destroyed==1&&lab.retained>=0&&verify_bytes(&lab,"RETAINED_BYTES");
     }
 done:
     if(!waited){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR){}}
+    if(lab.control>=0)close(lab.control);
+    if(lab.worker>0){kill(lab.worker,SIGKILL);while(waitpid(lab.worker,&status,0)<0&&errno==EINTR){}}
     if(display){wl_display_destroy_clients(display);wl_display_destroy(display);}
     if(pair[0]>=0)close(pair[0]);
     if(lab.retained>=0)close(lab.retained);
@@ -336,12 +343,15 @@ int main(int argc,char **argv) {
         unsigned long n=strtoul(argv[2],&end,10);
         if(errno||!end||*end||n<WIDTH*HEIGHT*4u||n>MAX_BYTES)return 2;
         enum lab_case mode=!strcmp(argv[3],"xdg-lease")?XDG_LEASE:!strcmp(argv[3],"explicit-sync")?EXPLICIT_SYNC:BAD_STRIDE;
+        unsigned round=0;
+        if(!strcmp(argv[3],"persistent-1")){mode=XDG_PERSISTENT;round=1;}
+        if(!strcmp(argv[3],"persistent-2")){mode=XDG_PERSISTENT;round=2;}
         if(!has_xdg(mode))return 2;
-        struct lab lab={.mode=mode,.retained=STDIN_FILENO,.size=(size_t)n};
+        struct lab lab={.mode=mode,.retained=STDIN_FILENO,.size=(size_t)n,.commits=round};
         return verify_bytes(&lab,"COMMITTED_BYTES")?0:1;
     }
     if(argc!=2)return 2;
-    for(enum lab_case mode=ASYNC_CREATE;mode<=EXPLICIT_SYNC;mode++)
+    for(enum lab_case mode=ASYNC_CREATE;mode<=XDG_PERSISTENT;mode++)
         if(!run_case(argv[1],mode))return 1;
     return 0;
 }

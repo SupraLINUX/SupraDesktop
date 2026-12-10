@@ -14,11 +14,11 @@
 #include <unistd.h>
 
 enum { WIDTH=64, HEIGHT=32, MAX_BYTES=8*1024*1024 };
-enum lab_case { ASYNC_CREATE, IMMEDIATE_CREATE, BAD_STRIDE, SURFACE_COMMIT, XDG_LEASE, EXPLICIT_SYNC };
+enum lab_case { ASYNC_CREATE, IMMEDIATE_CREATE, BAD_STRIDE, SURFACE_COMMIT, XDG_LEASE, EXPLICIT_SYNC, XDG_PERSISTENT };
 static inline const char *case_name(enum lab_case c) {
-    return c==ASYNC_CREATE?"async":c==IMMEDIATE_CREATE?"immediate":c==BAD_STRIDE?"bad-stride":c==SURFACE_COMMIT?"surface-commit":c==XDG_LEASE?"xdg-lease":"explicit-sync";
+    return c==ASYNC_CREATE?"async":c==IMMEDIATE_CREATE?"immediate":c==BAD_STRIDE?"bad-stride":c==SURFACE_COMMIT?"surface-commit":c==XDG_LEASE?"xdg-lease":c==EXPLICIT_SYNC?"explicit-sync":"xdg-persistent";
 }
-static inline bool has_xdg(enum lab_case c) { return c==XDG_LEASE||c==EXPLICIT_SYNC; }
+static inline bool has_xdg(enum lab_case c) { return c==XDG_LEASE||c==EXPLICIT_SYNC||c==XDG_PERSISTENT; }
 static inline int drm_call(int fd,unsigned long request,void *arg) {
     int rc;
     do {rc=ioctl(fd,request,arg);} while(rc<0&&errno==EINTR);
@@ -34,6 +34,9 @@ static inline bool sync_cpu(int fd,uint64_t flags) {
 }
 static inline uint8_t pattern(size_t offset,enum lab_case c) {
     return (uint8_t)((offset*37u+offset/7u+19u+(unsigned)c*53u)&255u);
+}
+static inline uint8_t persistent_pattern(size_t offset,unsigned round) {
+    return (uint8_t)(pattern(offset,XDG_PERSISTENT)+((round-1u)*73u));
 }
 int client_run(int socket,const char *node,enum lab_case mode);
 #endif

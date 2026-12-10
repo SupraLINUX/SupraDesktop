@@ -17,6 +17,7 @@ struct client_state {
     struct wp_linux_drm_syncobj_manager_v1 *manager;
     uint32_t configure_serial;
     bool sized;
+    enum lab_case mode;
     unsigned advertised,created,failed,releases;
 };
 
@@ -60,7 +61,7 @@ static void released(void *data,struct wl_buffer *buffer) {
     (void)buffer;
     struct client_state *s=data;
     ++s->releases;
-    printf("SUPRA_DMABUF_CLIENT_RELEASE=%s\n",s->wm?"xdg-lease":"surface-commit");
+    printf("SUPRA_DMABUF_CLIENT_RELEASE=%s\n",case_name(s->mode));
 }
 static const struct wl_buffer_listener buffer_listener={.release=released};
 
@@ -87,7 +88,7 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     struct wl_display *display=NULL;
     struct wl_registry *reg=NULL;
     struct zwp_linux_buffer_params_v1 *params=NULL;
-    struct client_state s={0};
+    struct client_state s={.mode=mode};
     // Fork occurred before the server opened a DRM node. Only the socket
     // is inherited: the client allocates its own original GEM object.
     drm=open(node,O_RDWR|O_CLOEXEC);
@@ -133,10 +134,12 @@ int client_run(int socket,const char *node,enum lab_case mode) {
     } else {
         CHECK(roundtrip>=0&&s.buffer&&s.failed==0&&s.created==(mode==IMMEDIATE_CREATE?0u:1u));
     }
-    CHECK(close_gem(drm,handle));handle=0;
-    CHECK(close(fd)==0);fd=-1;
-    if(mode!=EXPLICIT_SYNC){CHECK(close(drm)==0);drm=-1;}
-    printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
+    if(mode!=XDG_PERSISTENT) {
+        CHECK(close_gem(drm,handle));handle=0;
+        CHECK(close(fd)==0);fd=-1;
+        if(mode!=EXPLICIT_SYNC){CHECK(close(drm)==0);drm=-1;}
+        printf("SUPRA_DMABUF_SOURCE_CLOSED=%s:%zu\n",case_name(mode),size);
+    }
     if(mode==SURFACE_COMMIT||has_xdg(mode)) {
         CHECK(wl_buffer_add_listener(s.buffer,&buffer_listener,&s)==0);
         struct wl_surface *surface=wl_compositor_create_surface(s.compositor);
@@ -185,6 +188,22 @@ int client_run(int socket,const char *node,enum lab_case mode) {
             CHECK(point_destroy(drm,sync_handle));sync_handle=0;
             CHECK(close(drm)==0);drm=-1;
         } else CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
+        if(mode==XDG_PERSISTENT) {
+            // Reuse is legal only after the first real wire release.
+            mapping=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+            CHECK(mapping!=MAP_FAILED&&sync_cpu(fd,DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE));
+            for(size_t i=0;i<size;++i)((uint8_t*)mapping)[i]=persistent_pattern(i,2);
+            CHECK(sync_cpu(fd,DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE));
+            CHECK(munmap(mapping,size)==0);mapping=MAP_FAILED;
+            printf("SUPRA_DMABUF_CLIENT_REWRITE=xdg-persistent:%zu\n",size);
+            CHECK(close_gem(drm,handle));handle=0;
+            CHECK(close(fd)==0);fd=-1;
+            CHECK(close(drm)==0);drm=-1;
+            printf("SUPRA_DMABUF_SOURCE_CLOSED=xdg-persistent:%zu\n",size);
+            wl_surface_attach(surface,s.buffer,0,0);
+            wl_surface_commit(surface);
+            CHECK(wl_display_roundtrip(display)>=0&&s.releases==2);
+        }
         if(top)xdg_toplevel_destroy(top);
         if(xdg)xdg_surface_destroy(xdg);
         wl_surface_destroy(surface);
