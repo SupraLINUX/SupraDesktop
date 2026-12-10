@@ -16,7 +16,9 @@ test "$(git -C "$upstream" rev-parse HEAD)" = "$commit"
 printf '%s\n' "$commit" > "$out/upstream-commit.txt"
 (cd "$upstream"; cargo +1.100.0 generate-lockfile)
 cp "$upstream/Cargo.lock" "$out/reference.lock"
-printf '%s  %s\n' 500aa0dde8b3d01ad7a106ab428db84c90d0ec4c1f04c60b225e6624a4278577 "$out/reference.lock" | sha256sum --check --strict
+# Separate new experimental resolution; the historical Smithay lab remains pinned
+# to its original hash. See README and failed run 48570697230.
+printf '%s  %s\n' 4c602eb0db3df059757541077d0778e48a31dea78109fe77702a8afb5fdd6dac "$out/reference.lock" | sha256sum --check --strict
 mkdir -p "$work/probe/src"
 cp tools/dynamic-transport-lab/server.rs "$work/probe/src/main.rs"
 cp "$out/reference.lock" "$work/probe/Cargo.lock"
@@ -28,7 +30,7 @@ import tomllib
 root, probe = map(Path, sys.argv[1:])
 lock = tomllib.loads((probe / "Cargo.lock").read_text())
 matches = [p for p in lock["package"] if p["name"] == "wayland-server" and p.get("source", "").startswith("registry+")]
-assert len(matches) == 1
+assert len(matches) == 1 and matches[0]["version"] == "0.31.14" and matches[0]["checksum"] == "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
 version = matches[0]["version"]
 (probe / "Cargo.toml").write_text(
     '[package]\nname = "supra-dynamic-transport-lab"\nversion = "0.1.0"\nedition = "2024"\nrust-version = "1.88.0"\npublish = false\n'
@@ -54,6 +56,8 @@ print("Candidate registry packages subset of reviewed lock:", len(candidate))
 PY
 cargo +1.88.0 tree --manifest-path "$work/probe/Cargo.toml" --locked -e features > "$out/features.txt"
 cargo +1.88.0 tree --manifest-path "$work/probe/Cargo.toml" --locked -e normal,build --prefix none --format '{p}|{l}' > "$out/licenses.txt"
+cargo +1.88.0 metadata --manifest-path "$work/probe/Cargo.toml" --locked --filter-platform x86_64-unknown-linux-gnu --format-version 1 > "$out/linux-metadata.json"
+python3 tools/dynamic-transport-lab/inventory.py "$out"
 cargo +1.88.0 build --manifest-path "$work/probe/Cargo.toml" --locked 2>&1 | tee "$out/build.log"
 cmp "$work/probe/Cargo.lock" "$out/candidate.lock"
 cc -std=c11 -Wall -Wextra -Werror tools/dynamic-transport-lab/client.c $(pkg-config --cflags --libs wayland-client) -o "$work/client"

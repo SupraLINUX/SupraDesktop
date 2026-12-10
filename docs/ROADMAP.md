@@ -134,3 +134,5 @@ M02 single persistent canonical Rust worker across two real XDG commits and buff
 M02 single-display two-client real DMA-BUF canonical ownership/lifecycle subgate IMPLEMENTED pending CI; no full compositor or GPU milestone claim.
 
 M02 eight-case DMA-BUF gate VERIFIED at 4266f70 ([48452656010](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48452656010)), schema 6 separate multiclient 16384 retained/committed bytes, eight scenarios PASS. Device fences, presentation and production import false. First original dynamic transport adapter subgate IMPLEMENTED pending CI, not a full compositor or new production dependency. M02 remains open.
+
+Dynamic transport candidate 301205d resolution BLOCKED (48570697230), actual Rust transport NOT_RUN. Separate exact experimental resolution and inventory gate pending; historical Smithay baseline unchanged. M02 remains open.
