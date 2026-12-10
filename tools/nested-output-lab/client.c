@@ -13,7 +13,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { WIDTH = 160, HEIGHT = 96, BYTES = WIDTH * HEIGHT * 4 };
+#ifdef SUPRA_DYNAMIC_OUTPUT
+enum { WIDTH = 96, HEIGHT = 32, MAX_HOST_FRAMES = 7, BYTES = WIDTH * HEIGHT * 4 };
+#else
+enum { WIDTH = 160, HEIGHT = 96, MAX_HOST_FRAMES = 4, BYTES = WIDTH * HEIGHT * 4 };
+#endif
 struct app {
     struct wl_display *display;
     struct wl_compositor *compositor;
@@ -252,10 +256,15 @@ static void multi_surface_fixture(struct app *a) {
 int main(void) {
     struct app a = {0};
     struct surface_state s = {0};
-    struct image images[4] = {0};
+    struct image images[MAX_HOST_FRAMES] = {0};
     const char *count = getenv("SUPRA_HOST_FRAME_COUNT");
+#ifdef SUPRA_DYNAMIC_OUTPUT
+    check(count && !strcmp(count,"7"), "Invalid dynamic output frame count");
+    const unsigned frames = 7;
+#else
     check(!count || !strcmp(count,"2") || !strcmp(count,"4"), "Invalid lab frame count");
     const unsigned frames = count && !strcmp(count,"4") ? 4u : 2u;
+#endif
     const bool remap = getenv("SUPRA_SERVER_LIFECYCLE") != NULL;
     check(!remap || frames == 2, "Incompatible remap mode");
     a.display = wl_display_connect(NULL);

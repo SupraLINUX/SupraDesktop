@@ -163,6 +163,8 @@ impl Dispatch<wl_buffer::WlBuffer, Buffer> for State {
     }
 }
 
+fn output_mode(state: &State) -> bool { state.xdg.is_some() }
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::args_os().nth(1).ok_or("private socket path required")?;
     let output = std::env::args_os().nth(2);
@@ -176,7 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0,
         xdg: output.map(|p| xdg::Scene::new(p.into())), wire_buffers: BTreeMap::new(),
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });
     emit("READY".to_owned());
     while state.accepted < 3 || !state.live.is_empty() {
         if Instant::now() >= deadline {

@@ -8,8 +8,8 @@ import sys
 EVENT = re.compile(r"\b([a-z_0-9]+)[#@](\d+)\.([a-z_0-9]+)\((.*)\)")
 
 
-def verify_trace(trace, expected_frames=2):
-    if expected_frames not in (2,4):
+def verify_trace(trace, expected_frames=2, width=160, height=96):
+    if (expected_frames, width, height) not in ((2,160,96),(4,160,96),(7,96,32)):
         raise ValueError("Unsupported lab frame count")
     # IDs are reusable across object lifetimes. Track live callback purpose,
     # not membership in a historical set; delete_id can precede done in a
@@ -49,7 +49,7 @@ def verify_trace(trace, expected_frames=2):
             b = ref(args, "wl_buffer")
             if b in buffers:
                 raise ValueError("Duplicate buffer lifetime")
-            if not re.search(r",\s*0,\s*160,\s*96,\s*640,\s*1$", args):
+            if not re.search(rf",\s*0,\s*{width},\s*{height},\s*{width*4},\s*1$", args):
                 raise ValueError("Unexpected buffer layout")
             buffers[b] = "created"
         elif request and ((interface == "wl_surface" and event == "frame") or

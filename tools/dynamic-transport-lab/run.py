@@ -10,8 +10,11 @@ import tempfile
 import time
 
 server, client, output, *mode = sys.argv[1:]
-xdg = mode == ["xdg"]
+xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg")
+nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
+from contextlib import nullcontext
+from live_output import LiveOutput
 out = Path(output).resolve()
 out.mkdir(parents=True, exist_ok=True)
 processes = []
@@ -38,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG"):
         env.pop(name, None)
     log = out / "server.log"
-    with log.open("w") as stream:
+    outer = LiveOutput(mode[1], out, env) if nested else nullcontext(None)
+    with outer as presenter, log.open("w") as stream:
         proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []), stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
@@ -64,26 +68,39 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                 p.stdin.write(command.encode())
                 p.stdin.flush()
 
+            def present(number):
+                if presenter is not None:
+                    wait_marker(log, f"FRAME {number} frame-{number}.rgba", proc)
+                    presenter.submit(number)
             a = start("a", 17)
             wa = ready(a, 17)
+            present(1)
             b = start("b", 33)
             wb = ready(b, 33)
+            present(2)
             require(wa == wb, "independent clients did not reuse wire IDs")
             send(a, "x")
             require(a.wait(timeout=8) == 0, "A disconnect failed")
             wait_marker(log, "DISCONNECT 1 ", proc)
             require(b.poll() is None, "B died with A")
+            present(3)
             send(b, "n")
             wb2 = ready(b, 34)
+            present(4)
             c = start("c", 51)
             wc = ready(c, 51)
+            present(5)
             require(wc == wa, "replacement client did not reuse wire ID")
             send(b, "q")
             require(b.wait(timeout=8) == 0, "B cleanup failed")
             wait_marker(log, "DISCONNECT 2 ", proc)
+            present(6)
             send(c, "q")
             require(c.wait(timeout=8) == 0, "C cleanup failed")
             require(proc.wait(timeout=8) == 0, "server cleanup failed")
+            present(7)
+            if presenter is not None:
+                presenter.finish()
         finally:
             for p in reversed(processes):
                 if p.poll() is None:
@@ -164,5 +181,10 @@ if xdg:
     report.update(schema=2,surface_commit_verified=True,xdg_configure_ack_verified=True,
                   canonical_lease_release_verified=True,composed_cpu_frames=7,
                   composed_cpu_bytes=7*96*32*4,output_readback_verified=True)
+    if nested:
+        from live_output import verify_readback
+        verify_readback(out)
+        report.update(schema=3,outer_wayland_readback_verified=True,outer_frames=7,
+                      outer_buffer_releases=7,physical_presentation_verified=False)
 (out / "transport-report.json").write_text(json.dumps(report, sort_keys=True) + "\n")
 print(json.dumps(report, sort_keys=True))
