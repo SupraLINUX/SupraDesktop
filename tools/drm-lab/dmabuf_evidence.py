@@ -11,6 +11,7 @@ import sys
 
 def verify(out):
     raw=(out/"console.log").read_text(errors="replace")
+    raw,multi_raw=raw.split("SUPRA_MULTI_BEGIN\n",1)
     markers=[s for s in raw.splitlines() if s.startswith("SUPRA_DMABUF_")]
     expected=[]
     sizes=[]
@@ -170,14 +171,16 @@ def verify(out):
     for method,low in (("set_acquire_point",2),("set_release_point",3)):
         if not re.search(r"wp_linux_drm_syncobj_surface_v1[@#]\d+\."+method+r"\(wp_linux_drm_syncobj_timeline_v1[@#]\d+, 1, "+str(low)+r"\)",raw):
             raise ValueError("Incorrect 64-bit timeline point")
-    result={"schema":5,"linux_dmabuf_v3_verified":True,"real_fd_transfer_verified":True,
+    from dmabuf_multi_evidence import verify_multi
+    multi_result=verify_multi(multi_raw)
+    result={"schema":6,"linux_dmabuf_v3_verified":True,"real_fd_transfer_verified":True,
             "async_create_verified":True,"immediate_create_verified":True,"invalid_stride_rejected_verified":True,
             "producer_and_protocol_object_destroyed_before_read_verified":True,"exact_retained_bytes":sum(sizes)+persistent_bytes,
             "allocations":sizes+[persistent_bytes],"wayland_surface_commit_verified":True,"committed_cpu_bytes":sum(sizes[-3:])+2*persistent_bytes,
             "canonical_rust_lease_bytes":sum(sizes[-2:])+2*persistent_bytes,
             "persistent_canonical_worker_verified":True,"persistent_commits":2,
             "persistent_buffer_rewrite_verified":True,"persistent_lease_bytes":2*persistent_bytes,
-            "persistent_multiclient_verified":False,
+            "persistent_multiclient_verified":True,"multiclient":multi_result,
             "wire_release_after_cpu_consumption_verified":True,"presentation_verified":False,
             "canonical_rust_commit_verified":True,"explicit_sync_protocol_verified":True,"explicit_cpu_timeline_bytes":sizes[-1],
             "explicit_acquire_before_consume_verified":True,"explicit_release_after_consume_verified":True,

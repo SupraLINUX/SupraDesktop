@@ -130,3 +130,5 @@ M02 previous real DMA-BUF, Rust, ingress and optical regressions PASS at b13cfc6
 M02 explicit syncobj v1 CPU timeline VERIFIED at 6483782 ([48141185319](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48141185319)), six cases PASS. New persistent canonical worker across two real commits with rewritten buffer IMPLEMENTED pending CI; multi-client, GPU fences and presentation NOT_RUN.
 
 M02 single persistent canonical Rust worker across two real XDG commits and buffer rewrite VERIFIED at ea13493 ([48436890567](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48436890567)), all seven cases PASS. Multi-client persistent transport, device fences and presentation NOT_RUN; no milestone completion claim.
+
+M02 single-display two-client real DMA-BUF canonical ownership/lifecycle subgate IMPLEMENTED pending CI; no full compositor or GPU milestone claim.

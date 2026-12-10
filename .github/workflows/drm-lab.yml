@@ -2,7 +2,7 @@ name: Supra virtual DRM capability lab
 on:
   push:
     branches: ['research/m01-graphics-validation']
-    paths: ['tools/drm-lab/**', 'tools/supra-lab/src/dmabuf_lease.rs', 'tools/supra-lab/src/main.rs', 'crates/supra-window/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/drm-lab.yml']
+    paths: ['tools/drm-lab/**', 'tools/supra-lab/src/dmabuf_lease.rs', 'tools/supra-lab/src/dmabuf_multi.rs', 'tools/supra-lab/src/main.rs', 'crates/supra-window/**', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/drm-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read

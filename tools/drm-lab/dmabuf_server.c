@@ -212,6 +212,7 @@ static void surface_commit(struct wl_client *c,struct wl_resource *r) {
     }
     ++lab->commits;
     printf("SUPRA_DMABUF_SURFACE_COMMIT=%s\n",case_name(lab->mode));
+    if(multi(lab->mode)) return; /* shared event loop dispatches canonical work */
     if(lab->mode==EXPLICIT_SYNC) {
         if(!lab->sync_surface||!lab->sync_handle||lab->acquire!=ACQUIRE_POINT||lab->release!=RELEASE_POINT||
            point_wait(lab->drm,lab->sync_handle,lab->acquire,1000000LL)==0||errno!=ETIME||
@@ -335,6 +336,7 @@ done:
     printf("SUPRA_DMABUF_CASE_END=%s:%s\n",case_name(mode),ok?"PASS":"FAIL");
     return ok;
 }
+#include "dmabuf_multiclient_server.h"
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IOLBF,0);
     if(argc==4&&!strcmp(argv[1],"--read-lease")) {
@@ -343,6 +345,8 @@ int main(int argc,char **argv) {
         unsigned long n=strtoul(argv[2],&end,10);
         if(errno||!end||*end||n<WIDTH*HEIGHT*4u||n>MAX_BYTES)return 2;
         enum lab_case mode=!strcmp(argv[3],"xdg-lease")?XDG_LEASE:!strcmp(argv[3],"explicit-sync")?EXPLICIT_SYNC:BAD_STRIDE;
+        if(!strcmp(argv[3],"multi-a"))mode=MULTI_A;
+        if(!strcmp(argv[3],"multi-b"))mode=MULTI_B;
         unsigned round=0;
         if(!strcmp(argv[3],"persistent-1")){mode=XDG_PERSISTENT;round=1;}
         if(!strcmp(argv[3],"persistent-2")){mode=XDG_PERSISTENT;round=2;}
@@ -353,5 +357,5 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     for(enum lab_case mode=ASYNC_CREATE;mode<=XDG_PERSISTENT;mode++)
         if(!run_case(argv[1],mode))return 1;
-    return 0;
+    return run_multi(argv[1])?0:1;
 }

@@ -187,6 +187,13 @@ int client_run(int socket,const char *node,enum lab_case mode) {
             wp_linux_drm_syncobj_manager_v1_destroy(s.manager);
             CHECK(point_destroy(drm,sync_handle));sync_handle=0;
             CHECK(close(drm)==0);drm=-1;
+        } else if(multi(mode)) {
+            /* Both clients can have a commit pending at the same time. */
+            for(unsigned i=0;i<400&&!s.releases;++i) {
+                CHECK(wl_display_roundtrip(display)>=0);
+                if(!s.releases)usleep(1000);
+            }
+            CHECK(s.releases==1);
         } else CHECK(wl_display_roundtrip(display)>=0&&s.releases==1);
         if(mode==XDG_PERSISTENT) {
             // Reuse is legal only after the first real wire release.

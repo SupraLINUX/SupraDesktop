@@ -1,10 +1,14 @@
 use std::{env, fs, io, path::PathBuf};
 
 mod dmabuf_lease;
+mod dmabuf_multi;
 
 fn main() -> io::Result<()> {
     let mut args=env::args_os().skip(1);
     let first=args.next().unwrap_or_else(|| "evidence".into());
+    if first=="--dmabuf-multi" {
+        return dmabuf_multi::run(args);
+    }
     if first=="--dmabuf-lease" {
         return dmabuf_lease::run(args);
     }
