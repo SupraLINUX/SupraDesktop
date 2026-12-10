@@ -62,6 +62,6 @@ python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/xdg" xdg
 cp "$work/xdg-shell-client.h" "$work/xdg-shell-client-protocol.h"
 cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -I"$work" \
     tools/nested-output-lab/client.c tools/nested-output-lab/keyboard_client.c \
-    "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client) -o "$work/outer-client"
-dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-versions.txt"
+    "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/outer-client"
+dpkg-query -W weston libwayland-dev wayland-protocols python3-pil libxkbcommon-dev > "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-output" xdg "$work/outer-client"
