@@ -71,6 +71,21 @@ static bool reap_multi(pid_t *pid) {
     }
     return false;
 }
+static const char *multi_trace[2]={"/multi-a.trace","/multi-b.trace"};
+static bool replay_multi_trace(unsigned i) {
+    FILE *in=fopen(multi_trace[i],"r");
+    if(!in)return false;
+    char *line=NULL;size_t capacity=0;ssize_t n;bool ok=true;
+    printf("SUPRA_MULTI_TRACE_BEGIN=%c\n",'A'+(int)i);
+    while((n=getline(&line,&capacity,in))>=0){
+        if(!n||line[n-1]!='\n'||fwrite(line,1,(size_t)n,stdout)!=(size_t)n){ok=false;break;}
+    }
+    if(ferror(in))ok=false;
+    free(line);if(fclose(in)!=0)ok=false;
+    printf("SUPRA_MULTI_TRACE_END=%c\n",'A'+(int)i);
+    if(unlink(multi_trace[i])<0)ok=false;
+    return ok;
+}
 static bool run_multi(const char *node) {
     printf("SUPRA_MULTI_BEGIN\n");fflush(stdout);
     struct multi_context ctx={.labs={{.mode=MULTI_A,.drm=-1,.retained=-1,.control=-1},
@@ -84,6 +99,9 @@ static bool run_multi(const char *node) {
     for(unsigned i=0;i<2;i++){
         pid_t p=fork();
         if(p==0){
+            int trace=open(multi_trace[i],O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+            if(trace<0||dup2(trace,STDERR_FILENO)<0)_exit(124);
+            close(trace);
             for(unsigned j=0;j<2;j++){close(pairs[j][0]);if(j!=i&&pairs[j][1]>=0)close(pairs[j][1]);}
             int rc=client_run(pairs[i][1],node,ctx.labs[i].mode);
             fflush(NULL);_exit(rc);
@@ -143,7 +161,7 @@ static bool run_multi(const char *node) {
                    l->destroyed!=1||l->surface_destroyed!=1||l->rejected||l->top||l->xdg||
                    l->attached!=1||l->commits!=1||l->releases!=1||!verify_bytes(l,"RETAINED_BYTES"))goto out;
             }
-            ok=true;break;
+            ok=replay_multi_trace(0)&&replay_multi_trace(1);break;
         }
         wl_display_flush_clients(display);
         if(clock_gettime(CLOCK_MONOTONIC,&now)<0||now.tv_sec-start.tv_sec>10)goto out;
@@ -158,6 +176,7 @@ out:
         if(ctx.labs[i].retained>=0)close(ctx.labs[i].retained);
         if(ctx.labs[i].drm>=0)close(ctx.labs[i].drm);
     }
+    if(!ok){for(unsigned i=0;i<2;i++)unlink(multi_trace[i]);}
     printf("SUPRA_MULTI_END=%s\n",ok?"PASS":"FAIL");
     return ok;
 }

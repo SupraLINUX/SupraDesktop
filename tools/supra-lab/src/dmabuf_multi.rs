@@ -51,7 +51,7 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
     let lb=subb.lease.ok_or_else(||io::Error::other("missing B lease"))?;
     require(core.active_uses()==2&&core.retained_buffers()==2&&
         la.buffer()==ida&&lb.buffer()==idb,"wrong two-client leases")?;
-    writeln!(log,"SUPRA_MULTI_RUST_BOTH={pid}:{sa}:{ba}:{ca}:{cb}:{na}:{nb}")?;
+    log.write_all(format!("SUPRA_MULTI_RUST_BOTH={pid}:{sa}:{ba}:{ca}:{cb}:{na}:{nb}\n").as_bytes())?;
     receive(&mut channel,1)?;
     let read=|fd:&OwnedFd,n:u32,mode:&str,log:&std::fs::File|->io::Result<()> {
         let status=Command::new("/dmabuf").arg("--read-lease").arg(n.to_string()).arg(mode)
@@ -62,24 +62,24 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
     read(la.backing(),*na,"multi-a",&log)?;
     require(checked(core.complete(la))?==Completion::Release{client:a,object:*ba,buffer:ida}
         &&core.active_uses()==1,"wrong A release")?;
-    writeln!(log,"SUPRA_MULTI_RUST_RELEASE_A={pid}")?;
+    log.write_all(format!("SUPRA_MULTI_RUST_RELEASE_A={pid}\n").as_bytes())?;
     channel.write_all(&[1])?;
     receive(&mut channel,2)?;
     let disconnected=checked(core.disconnect(a))?;
     require(disconnected.windows==vec![wa]&&disconnected.buffers==vec![Destroy::Retired(ida)]
         &&core.active_uses()==1&&core.retained_buffers()==1&&core.coordinator().window(wa).is_none()
         &&core.coordinator().window(wb).is_some_and(|w|w.mapped()),"A disconnect affected B")?;
-    writeln!(log,"SUPRA_MULTI_RUST_A_DISCONNECT={pid}")?;
+    log.write_all(format!("SUPRA_MULTI_RUST_A_DISCONNECT={pid}\n").as_bytes())?;
     read(lb.backing(),*nb,"multi-b",&log)?;
     require(checked(core.complete(lb))?==Completion::Release{client:b,object:*bb,buffer:idb}
         &&core.active_uses()==0,"wrong B release")?;
-    writeln!(log,"SUPRA_MULTI_RUST_RELEASE_B={pid}")?;
+    log.write_all(format!("SUPRA_MULTI_RUST_RELEASE_B={pid}\n").as_bytes())?;
     channel.write_all(&[2])?;
     receive(&mut channel,3)?;
     let disconnected=checked(core.disconnect(b))?;
     require(disconnected.windows==vec![wb]&&disconnected.buffers==vec![Destroy::Retired(idb)]
         &&core.active_uses()==0&&core.retained_buffers()==0&&core.coordinator().stacking().is_empty(),"wrong final cleanup")?;
-    writeln!(log,"SUPRA_MULTI_RUST_CLEAN={pid}")?;
+    log.write_all(format!("SUPRA_MULTI_RUST_CLEAN={pid}\n").as_bytes())?;
     channel.write_all(&[3])?;
     Ok(())
 }

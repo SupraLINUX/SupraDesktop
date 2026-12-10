@@ -38,13 +38,23 @@ def verify_multi(raw):
         gone=one("SUPRA_MULTI_"+("A" if mode=="multi-a" else "B")+"_GONE")[0]
         if not one("SUPRA_DMABUF_RESOURCE_DESTROY="+mode)[0]<gone or not one("SUPRA_DMABUF_CLIENT_DESTROY="+mode)[0]<gone:
             raise ValueError("missing client teardown")
-    if len(re.findall(r"wl_surface[@#]"+str(sa)+r"\.attach\(wl_buffer[@#]"+str(ba)+r",",raw))!=2:
-        raise ValueError("wrong wire attachment IDs")
-    if len(re.findall(r"wl_buffer[@#]"+str(ba)+r"\.release\(",raw))!=2:
-        raise ValueError("wrong wire release count")
-    for serial in (ca,cb):
-        if len(re.findall(r"xdg_surface[@#]\d+\.ack_configure\("+str(serial)+r"\)",raw))!=1:
-            raise ValueError("wrong wire configure serial")
+    trace_bounds=[]
+    for label,serial,other in (("A",ca,cb),("B",cb,ca)):
+        start=one("SUPRA_MULTI_TRACE_BEGIN="+label)[0]
+        end=one("SUPRA_MULTI_TRACE_END="+label)[0]
+        if not one("SUPRA_MULTI_B_GONE")[0]<start<end<one("SUPRA_MULTI_END=PASS")[0]:
+            raise ValueError("wrong trace replay boundary")
+        trace_bounds.extend((start,end))
+        trace="\n".join(lines[start+1:end])
+        if len(re.findall(r"wl_surface[@#]"+str(sa)+r"\.attach\(wl_buffer[@#]"+str(ba)+r",",trace))!=1:
+            raise ValueError("wrong wire attachment IDs "+label)
+        if len(re.findall(r"wl_buffer[@#]"+str(ba)+r"\.release\(",trace))!=1:
+            raise ValueError("wrong wire release count "+label)
+        if len(re.findall(r"xdg_surface[@#]\d+\.ack_configure\("+str(serial)+r"\)",trace))!=1:
+            raise ValueError("wrong wire configure serial "+label)
+        if re.search(r"xdg_surface[@#]\d+\.ack_configure\("+str(other)+r"\)",trace):
+            raise ValueError("cross-client configure serial")
+    if trace_bounds!=sorted(trace_bounds):raise ValueError("trace replay interleaved")
     return {"clients":2,"same_wire_ids_verified":True,"concurrent_leases_verified":True,
             "foreign_attachment_rejected_verified":True,"surviving_client_verified":True,
             "clean_disconnect_verified":True,"committed_bytes":na+nb,"retained_bytes":na+nb}
