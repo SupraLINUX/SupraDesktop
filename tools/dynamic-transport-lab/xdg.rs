@@ -1,0 +1,204 @@
+//! Controlled XDG v1 fixture, not a general compositor.
+use super::{State, Connection, Buffer, emit, BYTES};
+use std::{collections::BTreeMap, fs, os::unix::fs::FileExt, path::PathBuf, sync::Mutex};
+use supra_window::{WindowId, Size, async_commit::AsyncCoordinator, buffers::Completion,
+    cpu_content::{Content, CopyBudget, Layout, Format, Snapshot}};
+use supra_render_cpu::{Frame, Placed};
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    backend::ClientId as WireClientId, protocol::{wl_compositor, wl_surface, wl_region}};
+use wayland_protocols::xdg::shell::server::{xdg_wm_base, xdg_surface, xdg_toplevel, xdg_positioner, xdg_popup};
+
+const SIZE: Size = Size { width:64, height:32 };
+const LAYOUT: Layout = Layout { width:64,height:32,stride:256,offset:0,format:Format::Xrgb8888 };
+type Core = AsyncCoordinator<std::sync::Arc<fs::File>>;
+
+#[derive(Clone, Copy)]
+struct Surface { ordinal:usize, window:WindowId, wire:u32 }
+type SurfaceData=Mutex<Option<Surface>>;
+#[derive(Default)]
+struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgToplevel>, configured:bool }
+
+pub(super) struct Scene {
+    roles:BTreeMap<WindowId,Role>, content:BTreeMap<WindowId,(usize,Content)>,
+    budget:CopyBudget, frame:Frame, out:PathBuf, frames:usize, commits:usize, serial:u32,
+}
+impl Scene {
+    pub(super) fn new(out:PathBuf)->Self {
+        Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0}
+    }
+    fn render(&mut self,core:&Core)->Result<(),String> {
+        let mut placements=Vec::new();
+        for &id in core.coordinator().stacking() {
+            let (ordinal,content)=self.content.get(&id).ok_or("mapped window lacks copied content")?;
+            let surface=core.coordinator().surface(id).ok_or("missing surface")?;
+            placements.push(Placed{x:if ordinal%2==0 {32}else{0},y:0,
+                snapshot:Snapshot{window:id,generation:surface.generation(),state:surface.current(),content:content.clone()}});
+        }
+        self.frame.update(placements).map_err(|e|format!("{e:?}"))?;
+        self.frames+=1;
+        let filename=format!("frame-{}.rgba",self.frames);
+        let pixels:Vec<u8>=self.frame.pixels().iter().flatten().copied().collect();
+        fs::write(self.out.join(&filename),pixels).map_err(|e|e.to_string())?;
+        emit(format!("FRAME {} {}",self.frames,filename));
+        Ok(())
+    }
+    pub(super) fn retire(&mut self,core:&Core,windows:&[WindowId])->Result<(),String> {
+        let mut changed=false;
+        for id in windows {self.roles.remove(id);changed |= self.content.remove(id).is_some();}
+        if changed {self.render(core)?;}
+        Ok(())
+    }
+    pub(super) fn finish(&self)->Result<(),String> {
+        if self.commits!=4 || self.frames!=7 || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
+            return Err(format!("unexpected XDG final state: commits={} frames={} roles={} bytes={}",self.commits,self.frames,self.roles.len(),self.budget.used()));
+        }
+        emit("XDG_CLEAN 4 7 0".to_owned());Ok(())
+    }
+}
+pub(super) fn globals(handle:&DisplayHandle) {
+    handle.create_global::<State,wl_compositor::WlCompositor,_>(1,());
+    handle.create_global::<State,xdg_wm_base::XdgWmBase,_>(1,());
+}
+impl GlobalDispatch<wl_compositor::WlCompositor,()> for State {
+    fn bind(_: &mut Self,_:&DisplayHandle,_:&Client,new:New<wl_compositor::WlCompositor>,_:&(),init:&mut DataInit<'_,Self>){init.init(new,());}
+}
+impl GlobalDispatch<xdg_wm_base::XdgWmBase,()> for State {
+    fn bind(_: &mut Self,_:&DisplayHandle,_:&Client,new:New<xdg_wm_base::XdgWmBase>,_:&(),init:&mut DataInit<'_,Self>){init.init(new,());}
+}
+impl Dispatch<wl_compositor::WlCompositor,()> for State {
+    fn request(s:&mut Self,c:&Client,r:&wl_compositor::WlCompositor,req:wl_compositor::Request,_:&(),_:&DisplayHandle,init:&mut DataInit<'_,Self>){
+        match req {
+            wl_compositor::Request::CreateSurface{id}=>{
+                let conn=c.get_data::<Connection>().expect("connection");
+                let surface=init.init(id,Mutex::new(None::<Surface>));
+                let wire=surface.id().protocol_id();
+                match s.core.create(conn.canonical,wire) {
+                    Ok(window)=>{
+                        let d=Surface{ordinal:conn.ordinal,window,wire};
+                        *surface.data::<SurfaceData>().unwrap().lock().unwrap()=Some(d);
+                        s.xdg.as_mut().unwrap().roles.insert(window,Role::default());
+                    }
+                    Err(e)=>r.post_error(0u32,format!("canonical create: {e:?}")),
+                }
+            }
+            wl_compositor::Request::CreateRegion{id}=>{let region=init.init(id,());region.post_error(0u32,"regions outside fixture");}
+            _=>r.post_error(0u32,"unsupported compositor request"),
+        }
+    }
+}
+impl Dispatch<wl_region::WlRegion,()> for State {
+    fn request(_: &mut Self,_:&Client,_:&wl_region::WlRegion,_:wl_region::Request,_:&(),_:&DisplayHandle,_:&mut DataInit<'_,Self>){}
+}
+fn data(surface:&wl_surface::WlSurface)->Option<Surface>{*surface.data::<SurfaceData>()?.lock().ok()?}
+impl Dispatch<xdg_wm_base::XdgWmBase,()> for State {
+    fn request(s:&mut Self,_:&Client,r:&xdg_wm_base::XdgWmBase,req:xdg_wm_base::Request,_:&(),_:&DisplayHandle,init:&mut DataInit<'_,Self>){
+        match req {
+            xdg_wm_base::Request::GetXdgSurface{id,surface}=>{
+                let d=data(&surface);let x=init.init(id,d);
+                if let Some(role)=d.and_then(|d|s.xdg.as_mut()?.roles.get_mut(&d.window)) {
+                    if role.xdg.is_some(){r.post_error(0u32,"duplicate XDG role");}else{role.xdg=Some(x);}
+                }else{r.post_error(0u32,"unknown canonical surface");}
+            }
+            xdg_wm_base::Request::Destroy|xdg_wm_base::Request::Pong{..}=>{}
+            xdg_wm_base::Request::CreatePositioner{id}=>{init.init(id,());r.post_error(0u32,"positioner outside fixture");}
+            _=>r.post_error(0u32,"unsupported wm_base request"),
+        }
+    }
+}
+impl Dispatch<xdg_positioner::XdgPositioner,()> for State {
+    fn request(_: &mut Self,_:&Client,_:&xdg_positioner::XdgPositioner,_:xdg_positioner::Request,_:&(),_:&DisplayHandle,_:&mut DataInit<'_,Self>){}
+}
+impl Dispatch<xdg_popup::XdgPopup,()> for State {
+    fn request(_: &mut Self,_:&Client,_:&xdg_popup::XdgPopup,_:xdg_popup::Request,_:&(),_:&DisplayHandle,_:&mut DataInit<'_,Self>){}
+}
+impl Dispatch<xdg_surface::XdgSurface,Option<Surface>> for State {
+    fn request(s:&mut Self,c:&Client,r:&xdg_surface::XdgSurface,req:xdg_surface::Request,d:&Option<Surface>,_:&DisplayHandle,init:&mut DataInit<'_,Self>){
+        let Some(d)=*d else {r.post_error(0u32,"unknown XDG surface");return};
+        match req {
+            xdg_surface::Request::GetToplevel{id}=>{
+                let top=init.init(id,d);
+                let role=s.xdg.as_mut().unwrap().roles.get_mut(&d.window).unwrap();
+                if role.top.is_some(){r.post_error(0u32,"duplicate toplevel");}else{role.top=Some(top);}
+            }
+            xdg_surface::Request::AckConfigure{serial}=>{
+                let conn=c.get_data::<Connection>().unwrap();
+                if let Err(e)=s.core.acknowledge(conn.canonical,d.wire,serial){r.post_error(0u32,format!("ack rejected: {e:?}"));}
+                else{emit(format!("ACK {} {} {}",d.ordinal,d.wire,serial));}
+            }
+            xdg_surface::Request::Destroy=>{}
+            xdg_surface::Request::GetPopup{id,..}=>{init.init(id,());r.post_error(0u32,"popup outside fixture");}
+            _=>r.post_error(0u32,"unsupported XDG surface request"),
+        }
+    }
+}
+impl Dispatch<xdg_toplevel::XdgToplevel,Surface> for State {
+    fn request(_: &mut Self,_:&Client,r:&xdg_toplevel::XdgToplevel,req:xdg_toplevel::Request,_:&Surface,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
+        match req {
+            xdg_toplevel::Request::Destroy|xdg_toplevel::Request::SetTitle{..}|xdg_toplevel::Request::SetAppId{..}=>{},
+            _=>r.post_error(0u32,"unsupported toplevel request"),
+        }
+    }
+}
+impl State {
+    fn surface_commit(&mut self,d:Surface)->Result<(),String>{
+        let conn=self.connection(d.ordinal).ok_or("missing connection")?;
+        let scene=self.xdg.as_mut().ok_or("missing scene")?;
+        let role=scene.roles.get_mut(&d.window).ok_or("missing role")?;
+        let surface=self.core.coordinator().surface(d.window).ok_or("missing canonical surface")?;
+        let size=surface.preview().buffer.map(|_|SIZE);
+        if !role.configured {
+            if size.is_some(){return Err("initial commit must be empty".into());}
+            let top=role.top.as_ref().ok_or("missing toplevel")?;
+            let x=role.xdg.as_ref().ok_or("missing XDG resource")?;
+            self.core.commit(conn,d.wire,None).map_err(|e|format!("{e:?}"))?;
+            scene.serial=scene.serial.checked_add(1).ok_or("serial overflow")?;
+            self.core.configure(d.window,scene.serial,SIZE).map_err(|e|format!("{e:?}"))?;
+            top.configure(64,32,Vec::new());x.configure(scene.serial);role.configured=true;
+            emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,scene.serial));return Ok(());
+        }
+        let submitted=self.core.commit(conn,d.wire,size).map_err(|e|format!("{e:?}"))?;
+        let generation=submitted.committed.surface.generation;
+        let lease=submitted.lease.ok_or("only new attachment commits supported")?;
+        let mut bytes=[0u8;BYTES];
+        lease.backing().read_exact_at(&mut bytes,0).map_err(|e|e.to_string())?;
+        let content=scene.budget.copy(LAYOUT,&bytes).map_err(|e|format!("{e:?}"))?;
+        let buffer=lease.buffer();
+        scene.content.insert(d.window,(d.ordinal,content));scene.commits+=1;
+        emit(format!("COMMIT {} {} {} {:?} {} {}",d.ordinal,d.wire,generation,buffer,bytes[0],BYTES));
+        scene.render(&self.core)?;
+        match self.core.complete(lease).map_err(|(e,_)|format!("{e:?}"))? {
+            Completion::Release{client,object,buffer:id} if client==conn && id==buffer=>{
+                let wire=self.wire_buffers.get(&id).ok_or("release resource missing")?;
+                if wire.id().protocol_id()!=object{return Err("release wire identity mismatch".into());}
+                wire.release();emit(format!("RELEASE {} {} {} {:?}",d.ordinal,d.wire,object,id));
+            }
+            _=>return Err("unexpected canonical completion".into()),
+        }
+        Ok(())
+    }
+}
+impl Dispatch<wl_surface::WlSurface,SurfaceData> for State {
+    fn request(s:&mut Self,c:&Client,r:&wl_surface::WlSurface,req:wl_surface::Request,d:&SurfaceData,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
+        let Some(d)=*d.lock().unwrap() else {r.post_error(0u32,"missing surface");return};
+        let conn=c.get_data::<Connection>().unwrap();
+        match req {
+            wl_surface::Request::Attach{buffer:Some(buffer),x:0,y:0}=>{
+                let id=buffer.data::<Buffer>().and_then(|b|*b.canonical.lock().ok()?);
+                let Some(id)=id else {r.post_error(0u32,"unregistered buffer");return};
+                if let Err(e)=s.core.attach(conn.canonical,d.wire,Some(id)){r.post_error(0u32,format!("attach: {e:?}"));}
+            }
+            wl_surface::Request::Damage{..}|wl_surface::Request::Destroy=>{}
+            wl_surface::Request::Commit=>{if let Err(e)=s.surface_commit(d){r.post_error(0u32,e);}}
+            _=>r.post_error(0u32,"unsupported wl_surface request"),
+        }
+    }
+    fn destroyed(s:&mut Self,_:WireClientId,_:&wl_surface::WlSurface,d:&SurfaceData){
+        if let Some(d)=d.lock().unwrap().take() {
+            if let Some(conn)=s.connection(d.ordinal) {
+                s.core.destroy(conn,d.wire).expect("canonical surface destroy");
+                s.xdg.as_mut().unwrap().retire(&s.core,&[d.window]).expect("scene retirement");
+            }
+        }
+    }
+}

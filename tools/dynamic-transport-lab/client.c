@@ -9,12 +9,36 @@
 #include <wayland-client.h>
 
 static struct wl_shm *shm;
+#ifdef XDG_FIXTURE
+#include "xdg-shell-client.h"
+static struct wl_compositor *compositor;
+static struct xdg_wm_base *wm;
+static struct wl_surface *surface;
+static struct xdg_surface *xs;
+static struct xdg_toplevel *top;
+static int configured, released;
+static void ping(void *d, struct xdg_wm_base *w, uint32_t serial) { (void)d; xdg_wm_base_pong(w,serial); }
+static const struct xdg_wm_base_listener wm_listener={.ping=ping};
+static void configure(void *d, struct xdg_surface *x, uint32_t serial) { (void)d; xdg_surface_ack_configure(x,serial); configured=1; }
+static const struct xdg_surface_listener xs_listener={.configure=configure};
+static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {(void)d;(void)t;(void)w;(void)h;(void)states;}
+static void top_close(void *d,struct xdg_toplevel *t){(void)d;(void)t;}
+static const struct xdg_toplevel_listener top_listener={.configure=top_configure,.close=top_close};
+static void release(void *d,struct wl_buffer *b){(void)d;(void)b;released=1;}
+static const struct wl_buffer_listener buffer_listener={.release=release};
+#endif
 
 static void global(void *data, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version) {
     (void)data; (void)version;
     if (strcmp(interface, wl_shm_interface.name) == 0)
         shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+#ifdef XDG_FIXTURE
+    if (strcmp(interface,wl_compositor_interface.name)==0)
+        compositor=wl_registry_bind(registry,name,&wl_compositor_interface,1);
+    if (strcmp(interface,xdg_wm_base_interface.name)==0)
+        wm=wl_registry_bind(registry,name,&xdg_wm_base_interface,1);
+#endif
 }
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data; (void)registry; (void)name;
@@ -39,6 +63,14 @@ static struct wl_buffer *make_buffer(struct wl_display *display, unsigned char v
     struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, 64, 32, 256, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     if (!buffer || wl_display_roundtrip(display) < 0) return NULL;
+#ifdef XDG_FIXTURE
+    released=0;
+    wl_buffer_add_listener(buffer,&buffer_listener,NULL);
+    wl_surface_attach(surface,buffer,0,0);
+    wl_surface_damage(surface,0,0,64,32);
+    wl_surface_commit(surface);
+    while (!released) if (wl_display_roundtrip(display)<0) return NULL;
+#endif
     printf("READY %u %u\n", wl_proxy_get_id((struct wl_proxy *)buffer), value);
     fflush(stdout);
     return buffer;
@@ -52,6 +84,17 @@ int main(int argc, char **argv) {
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &listener, NULL);
     if (wl_display_roundtrip(display) < 0 || !shm) return 3;
+#ifdef XDG_FIXTURE
+    if (!compositor || !wm) return 9;
+    xdg_wm_base_add_listener(wm,&wm_listener,NULL);
+    surface=wl_compositor_create_surface(compositor);
+    xs=xdg_wm_base_get_xdg_surface(wm,surface);
+    xdg_surface_add_listener(xs,&xs_listener,NULL);
+    top=xdg_surface_get_toplevel(xs);
+    xdg_toplevel_add_listener(top,&top_listener,NULL);
+    wl_surface_commit(surface);
+    while (!configured) if (wl_display_roundtrip(display)<0) return 10;
+#endif
     struct wl_buffer *buffer = make_buffer(display, value);
     if (!buffer) return 4;
     for (;;) {
@@ -64,6 +107,14 @@ int main(int argc, char **argv) {
         } else if (command == 'q') {
             wl_buffer_destroy(buffer);
             if (wl_display_roundtrip(display) < 0) return 7;
+#ifdef XDG_FIXTURE
+            xdg_toplevel_destroy(top);
+            xdg_surface_destroy(xs);
+            wl_surface_destroy(surface);
+            xdg_wm_base_destroy(wm);
+            wl_compositor_destroy(compositor);
+            if(wl_display_roundtrip(display)<0) return 11;
+#endif
             wl_shm_destroy(shm);
             wl_registry_destroy(registry);
             wl_display_disconnect(display);

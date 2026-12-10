@@ -5,7 +5,9 @@ use std::{
     path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}},
     thread, time::{Duration, Instant},
 };
-use supra_window::{async_commit::AsyncCoordinator, clients::ClientId};
+use supra_window::{async_commit::AsyncCoordinator, clients::ClientId, buffers::BufferId};
+use std::{collections::BTreeMap, sync::Mutex};
+mod xdg;
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     backend::{ClientData, ClientId as WireClientId, DisconnectReason},
@@ -33,6 +35,7 @@ struct Pool {
 struct Buffer {
     connection: usize,
     registered: AtomicBool,
+    canonical: Mutex<Option<BufferId>>,
 }
 
 struct State {
@@ -40,6 +43,8 @@ struct State {
     live: Vec<Arc<Connection>>,
     accepted: usize,
     imported: usize,
+    xdg: Option<xdg::Scene>,
+    wire_buffers: BTreeMap<BufferId, wl_buffer::WlBuffer>,
 }
 
 fn emit(line: String) {
@@ -56,7 +61,16 @@ impl State {
         while i < self.live.len() {
             if self.live[i].closed.load(Ordering::Acquire) {
                 let c = self.live.remove(i);
-                self.core.disconnect(c.canonical).expect("canonical disconnect");
+                let disconnected = self.core.disconnect(c.canonical).expect("canonical disconnect");
+                if let Some(scene) = self.xdg.as_mut() {
+                    scene.retire(&self.core, &disconnected.windows).expect("scene disconnect");
+                }
+                for disposition in disconnected.buffers {
+                    let id = match disposition {
+                        supra_window::buffers::Destroy::Retired(id) | supra_window::buffers::Destroy::Deferred(id) => id,
+                    };
+                    self.wire_buffers.remove(&id);
+                }
                 emit(format!("DISCONNECT {} {:?} {}", c.ordinal, c.canonical,
                     self.core.retained_buffers()));
             } else {
@@ -98,7 +112,7 @@ impl Dispatch<wl_shm_pool::WlShmPool, Pool> for State {
         match request {
             wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, format } => {
                 let buffer = init.init(id, Buffer {
-                    connection: data.connection, registered: AtomicBool::new(false),
+                    connection: data.connection, registered: AtomicBool::new(false), canonical: Mutex::new(None),
                 });
                 let wire = buffer.id().protocol_id();
                 let valid = offset == 0 && width == 64 && height == 32 && stride == 256
@@ -116,7 +130,10 @@ impl Dispatch<wl_shm_pool::WlShmPool, Pool> for State {
                 let canonical = state.connection(data.connection).expect("live canonical client");
                 match state.core.register_buffer(canonical, wire, Arc::clone(file)) {
                     Ok(id) => {
-                        buffer.data::<Buffer>().expect("buffer data").registered.store(true, Ordering::Release);
+                        let data = buffer.data::<Buffer>().expect("buffer data");
+                        data.registered.store(true, Ordering::Release);
+                        *data.canonical.lock().expect("buffer ID") = Some(id);
+                        state.wire_buffers.insert(id, buffer.clone());
                         state.imported += 1;
                         emit(format!("BUFFER {} {:?} {} {:?} {} {} {}",
                             data.connection, canonical, wire, id, bytes[0], BYTES,
@@ -136,6 +153,7 @@ impl Dispatch<wl_buffer::WlBuffer, Buffer> for State {
                _: &mut DataInit<'_, Self>) {}
     fn destroyed(state: &mut Self, _: WireClientId, buffer: &wl_buffer::WlBuffer, data: &Buffer) {
         if data.registered.swap(false, Ordering::AcqRel) {
+            if let Some(id) = *data.canonical.lock().expect("buffer ID") { state.wire_buffers.remove(&id); }
             if let Some(c) = state.connection(data.connection) {
                 state.core.destroy_buffer(c, buffer.id().protocol_id()).expect("canonical buffer retirement");
                 emit(format!("DESTROY {} {} {}", data.connection,
@@ -147,13 +165,16 @@ impl Dispatch<wl_buffer::WlBuffer, Buffer> for State {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::args_os().nth(1).ok_or("private socket path required")?;
+    let output = std::env::args_os().nth(2);
     let listener = UnixListener::bind(Path::new(&socket))?;
     listener.set_nonblocking(true)?;
     let mut display = Display::<State>::new()?;
     let mut handle = display.handle();
     handle.create_global::<State, wl_shm::WlShm, _>(1, ());
+    if output.is_some() { xdg::globals(&handle); }
     let mut state = State {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0,
+        xdg: output.map(|p| xdg::Scene::new(p.into())), wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(30);
     emit("READY".to_owned());
@@ -183,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if state.imported != 4 || state.core.retained_buffers() != 0 || state.core.active_uses() != 0 {
         return Err("unexpected final canonical counts".into());
     }
+    if let Some(scene) = state.xdg.as_ref() { scene.finish()?; }
     emit("CLEAN 3 4 0".to_owned());
     Ok(())
 }

@@ -17,10 +17,9 @@ jobs:
       - name: Install fixture client dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwayland-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libwayland-dev wayland-protocols pkg-config
       - name: Install pinned toolchains
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
           rustup toolchain install 1.88.0 --profile minimal
       - name: Resolve reviewed graph and run dynamic FD transport
         run: bash tools/dynamic-transport-lab/build.sh evidence

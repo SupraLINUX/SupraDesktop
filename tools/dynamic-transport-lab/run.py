@@ -9,7 +9,9 @@ import sys
 import tempfile
 import time
 
-server, client, output = sys.argv[1:]
+server, client, output, *mode = sys.argv[1:]
+xdg = mode == ["xdg"]
+if mode and not xdg: raise ValueError("unsupported fixture mode")
 out = Path(output).resolve()
 out.mkdir(parents=True, exist_ok=True)
 processes = []
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
         env.pop(name, None)
     log = out / "server.log"
     with log.open("w") as stream:
-        proc = subprocess.Popen([server, socket], stdout=stream, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []), stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
         try:
@@ -116,7 +118,14 @@ for name, count in (("a", 1), ("b", 2), ("c", 1)):
     trace = (out / f"{name}.trace").read_text()
     require(len(re.findall(r"wl_shm@\d+\.create_pool\(", trace)) == count, "missing FD wire request")
     require(len(re.findall(r"wl_shm_pool@\d+\.create_buffer\(", trace)) == count, "missing wire buffer creation")
-    require(not re.search(r"wl_buffer@\d+\.release\(", trace), "unexpected release of uncommitted buffer")
+    releases = re.findall(r"wl_buffer@\d+\.release\(", trace)
+    require(len(releases) == (count if xdg else 0), "unexpected wire release count")
+    if xdg:
+        configure = re.findall(r"xdg_surface@(\d+)\.configure\((\d+)\)", trace)
+        ack = re.findall(r"xdg_surface@(\d+)\.ack_configure\((\d+)\)", trace)
+        require(len(configure) == 1 and configure == ack, "wrong XDG configure/ack")
+        require(len(re.findall(r"wl_surface@\d+\.attach\(", trace)) == count, "wrong wire attach count")
+        require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1, "wrong wire commit count")
 report = {
     "schema": 1, "dynamic_connections": 3, "simultaneous_connections": 2,
     "distinct_canonical_buffers": 4, "bytes_read_from_received_descriptors": 32768,
@@ -124,5 +133,36 @@ report = {
     "canonical_cleanup_verified": True, "surface_commit_verified": False,
     "presentation_verified": False, "gpu_verified": False, "production_dependency_adopted": False,
 }
+if xdg:
+    scenes = [[(0,17)],[(0,17),(32,33)],[(32,33)],[(32,34)],
+              [(32,34),(0,51)],[(0,51)],[]]
+    frames = [re.fullmatch(r"FRAME (\d+) (frame-\d+\.rgba)", x) for x in lines if x.startswith("FRAME ")]
+    require(len(frames)==7 and all(frames), "wrong frame count")
+    for i, layers in enumerate(scenes,1):
+        require(frames[i-1].groups()==(str(i),f"frame-{i}.rgba"), "wrong frame identity")
+        expected_pixels = bytearray()
+        for y in range(32):
+            for x in range(96):
+                value = 0
+                for left, shade in layers:
+                    if left <= x < left+64: value=shade
+                expected_pixels.extend((value,value,value,255))
+        require((out/f"frame-{i}.rgba").read_bytes()==expected_pixels, f"wrong composed frame {i}")
+    commits = [re.fullmatch(r"COMMIT (\d+) (\d+) (\d+) (\S+) (\d+) (\d+)",x) for x in lines if x.startswith("COMMIT ")]
+    releases = [re.fullmatch(r"RELEASE (\d+) (\d+) (\d+) (\S+)",x) for x in lines if x.startswith("RELEASE ")]
+    configs = [re.fullmatch(r"CONFIGURE (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("CONFIGURE ")]
+    acks = [re.fullmatch(r"ACK (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("ACK ")]
+    require(len(configs)==len(acks)==3 and all(configs+acks), "missing canonical config")
+    require([m.groups() for m in configs]==[m.groups() for m in acks], "canonical ack mismatch")
+    require([int(m[3]) for m in configs]==[1,2,3], "serial reused")
+    require(len(commits)==len(releases)==4 and all(commits+releases), "missing canonical commit/release")
+    for m,rel,record,generation,frame_no in zip(commits,releases,records,[2,2,3,2],[1,2,4,5],strict=True):
+        require((m[1],m[4],m[5],m[6])==(record[1],record[4],record[5],record[6]), "commit backing mismatch")
+        require(int(m[3])==generation and rel.groups()==(m[1],m[2],record[3],record[4]), "release identity mismatch")
+        require(lines.index(m[0])<lines.index(frames[frame_no-1][0])<lines.index(rel[0]), "release before CPU readback")
+    require(lines.count("XDG_CLEAN 4 7 0")==1, "missing scene cleanup")
+    report.update(schema=2,surface_commit_verified=True,xdg_configure_ack_verified=True,
+                  canonical_lease_release_verified=True,composed_cpu_frames=7,
+                  composed_cpu_bytes=7*96*32*4,output_readback_verified=True)
 (out / "transport-report.json").write_text(json.dumps(report, sort_keys=True) + "\n")
 print(json.dumps(report, sort_keys=True))
