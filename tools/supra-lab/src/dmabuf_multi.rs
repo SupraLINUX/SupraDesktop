@@ -36,8 +36,12 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
     let ida=checked(core.register_buffer(a,*ba,io::stdin().as_fd().try_clone_to_owned()?))?;
     let idb=checked(core.register_buffer(b,*bb,io::stdout().as_fd().try_clone_to_owned()?))?;
     require(a!=b&&wa!=wb&&ida!=idb,"aliased canonical identities")?;
-    // A cross-connection buffer attachment must be rejected.
-    require(core.attach(a,*sa,Some(idb)).is_err(),"foreign buffer accepted")?;
+    // Attach is pending state; the existing coordinator validates ownership
+    // at commit. Rejected commit must not map the surface or create a lease.
+    checked(core.attach(a,*sa,Some(idb)))?;
+    require(core.commit(a,*sa,Some(size)).is_err()&&core.active_uses()==0
+        &&core.coordinator().window(wa).is_some_and(|w|!w.mapped()),
+        "foreign buffer commit accepted")?;
     checked(core.attach(a,*sa,Some(ida)))?;
     checked(core.attach(b,*sb,Some(idb)))?;
     let suba=checked(core.commit(a,*sa,Some(size)))?;
