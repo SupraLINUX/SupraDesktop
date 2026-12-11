@@ -63,6 +63,10 @@ class LiveOutput:
                 if self.weston.poll() is not None or time.monotonic()>=deadline:
                     raise RuntimeError("private Weston startup failed")
                 time.sleep(.05)
+            if self.host_input:
+                # A real X11-backed seat starts with its cursor at the
+                # center. Keep it outside the central readiness rectangle.
+                self.virtual_display.move(799,599)
             # Observe a stable non-black desktop before starting the first
             # inner client. Preserve every readiness capture, never discard
             # a mismatching frame from the actual seven-frame experiment.
@@ -93,7 +97,6 @@ class LiveOutput:
                 {"attempts":attempts,"background_rgb":[34,68,102],
                  "ready":True},sort_keys=True)+"\n")
             if self.host_input:
-                self.virtual_display.move(799,599)
                 self.env["SUPRA_SERVER_POINTER"]="1"
                 self.env["SUPRA_HOST_POINTER_BRIDGE"]="1"
             self.trace = (self.out/"outer.trace").open("w")
