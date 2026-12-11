@@ -177,10 +177,11 @@ fn output_mode(state: &State) -> bool { state.xdg.is_some() }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::args_os().nth(1).ok_or("private socket path required")?;
     let output = std::env::args_os().nth(2);
-    let (resize,focus) = match std::env::args().nth(3).as_deref() {
-        None => (false,false),
-        Some("resize") if output.is_some() => (true,false),
-        Some("focus") if output.is_some() => (false,true),
+    let (resize,focus,host_focus) = match std::env::args().nth(3).as_deref() {
+        None => (false,false,false),
+        Some("resize") if output.is_some() => (true,false,false),
+        Some("focus") if output.is_some() => (false,true,false),
+        Some("host-focus") if output.is_some() => (false,true,true),
         _ => return Err("invalid lab mode".into()),
     };
     let commands=if focus {
@@ -202,7 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if focus {seat::global(&handle);}
     let mut state = State {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0, resize,
-        xdg: output.map(|p| xdg::Scene::new(p.into(),focus)), wire_buffers: BTreeMap::new(),
+        xdg: output.map(|p| xdg::Scene::new(p.into(),focus,host_focus)), wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });
     emit("READY".to_owned());

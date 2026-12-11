@@ -11,9 +11,10 @@ pub(super) struct Seat {
     policy:Pointer,
     surfaces:BTreeMap<WindowId,(usize,wl_surface::WlSurface)>,
     pointers:BTreeMap<usize,wl_pointer::WlPointer>,
-    serial:u32,sequence:usize,
+    serial:u32,sequence:usize,host:bool,host_position:Option<Point>,
 }
 impl Seat {
+    pub(super) fn new(host:bool)->Self {Self{host,..Self::default()}}
     pub(super) fn surface(&mut self,id:WindowId,ordinal:usize,resource:wl_surface::WlSurface){
         self.surfaces.insert(id,(ordinal,resource));
     }
@@ -60,7 +61,32 @@ impl Seat {
         emit(format!("FOCUS {}",self.surfaces.get(&hit.window).ok_or("missing focus resource")?.0));
         Ok(())
     }
+    /// Decode actual host client callbacks passed by the trusted private
+    /// runner. Never expose this channel as a client protocol global.
+    fn host_event(&mut self,core:&mut Core,origins:&[Origin],command:&str)->Result<(),String>{
+        let fields=command.split_ascii_whitespace().collect::<Vec<_>>();
+        if self.sequence>=9 {return Err("too many host fixture events".into());}
+        match fields.as_slice() {
+            ["host",kind @ ("E"|"M"),x,y]=>{
+                let p=Point{x:x.parse().map_err(|_|"invalid host x")?,y:y.parse().map_err(|_|"invalid host y")?};
+                if !(0..96).contains(&p.x)||!(0..32).contains(&p.y)||
+                    (*kind=="E")!=self.host_position.is_none(){return Err("invalid host entry/motion".into());}
+                self.motion(core,origins,p)?;
+                self.host_position=Some(p);
+            }
+            ["host","B","272",state @ ("0"|"1")]=>{
+                let p=self.host_position.ok_or("host button without entry")?;
+                let pressed=*state=="1";
+                self.button(core,origins,pressed)?;
+                if pressed {self.focus(core,origins,p)?;}
+            }
+            _=>return Err("unsupported host fixture event".into()),
+        }
+        self.sequence+=1;
+        Ok(())
+    }
     pub(super) fn exercise(&mut self,core:&mut Core,origins:&[Origin],command:&str)->Result<(),String>{
+        if self.host {return self.host_event(core,origins,command);}
         let a=Point{x:8,y:8};let b=Point{x:80,y:8};
         match (self.sequence,command) {
             (0,"raise-a")=>{
@@ -81,7 +107,7 @@ impl Seat {
         self.sequence+=1;Ok(())
     }
     pub(super) fn finish(&self)->Result<(),String>{
-        if self.sequence!=3||!self.surfaces.is_empty()||!self.pointers.is_empty(){
+        if self.sequence!=(if self.host {9}else{3})||!self.surfaces.is_empty()||!self.pointers.is_empty(){
             return Err("incomplete seat retirement".into());
         }
         emit("SEAT_CLEAN".to_owned());Ok(())

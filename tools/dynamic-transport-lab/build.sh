@@ -68,3 +68,6 @@ dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-output" xdg "$work/outer-client"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-resize" resize "$work/outer-client"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-focus" focus "$work/outer-client"
+# Xvfb is a stimulus generator in the disposable runner, not a runtime dependency.
+dpkg-query -W xvfb xdotool >> "$out/outer-versions.txt"
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-focus" host-focus "$work/outer-client"

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 
 class LiveOutput:
-    def __init__(self, client, out, env, frames=7):
+    def __init__(self, client, out, env, frames=7, host_input=False):
         self.client, self.out = client, out
         self.env = dict(env, WAYLAND_DISPLAY="supra-optical-output")
         if frames not in (7,8): raise ValueError("unsupported frame count")
@@ -28,6 +28,12 @@ class LiveOutput:
             if key.startswith("SUPRA_SERVER_"):
                 self.env.pop(key)
         self.weston = self.host = self.trace = None
+        self.host_input=host_input
+        self.virtual_display=None
+        self.held=False
+        self.forwarded=[]
+        self.anchor=None
+        if host_input and frames!=8: raise ValueError("host input requires eight frames")
         self.number = 0
         self.finished = False
 
@@ -40,8 +46,14 @@ class LiveOutput:
                               "close-animation=none\nfocus-animation=none\n"
                               "background-image=\nbackground-color=0xff224466\n"
                               "panel-position=none\nlocking=false\n")
+            backend=["--backend=headless-backend.so"]
+            if self.host_input:
+                from virtual_display import VirtualDisplay
+                self.virtual_display=VirtualDisplay(self.out,self.env)
+                self.env=self.virtual_display.start()
+                backend=["--backend=x11-backend.so","--fullscreen"]
             self.weston = subprocess.Popen(
-                ["weston", "--backend=headless-backend.so", "--use-pixman",
+                ["weston", *backend, "--use-pixman",
                  "--socket=supra-optical-output", "--width=800", "--height=600",
                  "--idle-time=0", "--config="+str(config), "--debug",
                  "--log=" + str(self.out/"weston.log")], env=self.env)
@@ -80,6 +92,10 @@ class LiveOutput:
             (ready/"report.json").write_text(json.dumps(
                 {"attempts":attempts,"background_rgb":[34,68,102],
                  "ready":True},sort_keys=True)+"\n")
+            if self.host_input:
+                self.virtual_display.move(799,599)
+                self.env["SUPRA_SERVER_POINTER"]="1"
+                self.env["SUPRA_HOST_POINTER_BRIDGE"]="1"
             self.trace = (self.out/"outer.trace").open("w")
             self.host = subprocess.Popen([self.client], env=dict(self.env, WAYLAND_DEBUG="client"),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -111,18 +127,58 @@ class LiveOutput:
         data = (self.out/f"frame-{number}.rgba").read_bytes()
         if len(data)!=96*32*4 or any(a!=255 for a in data[3::4]):
             raise ValueError("invalid opaque composed frame")
+        if self.held:
+            self.send(b"A")
+            self.held=False
         self.send(data)
         self.receive(f"FRAME {number}")
         # Host callback means ready for another frame; capture independently
         # while this actual outer surface remains mapped and unchanged.
         subprocess.run(["bash",str(ROOT/"capture.sh"),str(self.out),str(number)],
                        env=self.env,check=True,timeout=16)
-        self.send(b"A")
+        if self.host_input:
+            self.held=True
+            if number==2:
+                from PIL import Image
+                from readback import locate
+                with Image.open(self.out/"host-frame-2.png") as host:
+                    source=Image.frombytes("RGBA",(96,32),data)
+                    self.anchor=locate(host,source)
+        else:
+            self.send(b"A")
         self.number=number
+
+    def host_events(self,command,forward):
+        # No commands synthesized for the inner server. Only callback data
+        # observed by the actual outer Wayland client is forwarded.
+        from host_input import expected_steps, callback_records
+        if not self.host_input or not self.held or self.anchor is None:
+            raise ValueError("outer surface not held")
+        for action,wanted in expected_steps(command):
+            if action[0]=="move":
+                self.virtual_display.move(self.anchor[0]+action[1],self.anchor[1]+action[2])
+            else:
+                self.virtual_display.button(action[1])
+            deadline=time.monotonic()+5
+            while True:
+                self.send(b"P")
+                self.receive("PUMP")
+                records=callback_records(self.out/"outer.trace")
+                prefix=self.forwarded+[wanted]
+                if records==prefix: break
+                if records!=self.forwarded or time.monotonic()>=deadline:
+                    raise ValueError(f"outer callback mismatch: expected {prefix}, got {records}")
+                time.sleep(.02)
+            event=records[-1]
+            forward("host "+event)
+            self.forwarded.append(event)
 
     def finish(self):
         if self.number!=self.frames:
             raise ValueError("incomplete live sequence")
+        if self.held:
+            self.send(b"A")
+            self.held=False
         self.receive(f"RELEASE {self.frames}")
         if self.host.wait(timeout=10)!=0:
             raise RuntimeError("outer client failed")
@@ -147,9 +203,11 @@ class LiveOutput:
                     p.stdout.close()
         if self.trace is not None:
             self.trace.close()
+        if self.virtual_display is not None:
+            self.virtual_display.close()
 
 
-def verify_readback(out,frames=7):
+def verify_readback(out,frames=7,host_input=False):
     from PIL import Image
     from evidence import verify_trace
     from readback import locate
@@ -179,7 +237,7 @@ def verify_readback(out,frames=7):
                         "different_pixels":0,"rgb_sha256":hashlib.sha256(actual).hexdigest()})
     if len({item["rgb_sha256"] for item in results})!=frames:
         raise ValueError("fixture must contain distinct frames")
-    result={"schema":1,"host":"weston-headless-pixman","live_dynamic_wayland_server":True,
+    result={"schema":1,"host":"weston-x11-pixman-private-xvfb" if host_input else "weston-headless-pixman","live_dynamic_wayland_server":True,
             "host_frame_callbacks":frames,"host_buffer_releases":frames,"independent_host_capture":True,
             "physical_presentation_verified":False,"gpu_verified":False,"frames":results}
     (out/"outer-readback-report.json").write_text(json.dumps(result,sort_keys=True)+"\n")

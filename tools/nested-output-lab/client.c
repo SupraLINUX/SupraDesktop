@@ -27,6 +27,7 @@ struct app {
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
     bool pointer_capability, keyboard_capability;
+    struct wl_surface *outer_surface;
 };
 struct surface_state {
     bool configured, closed, frame;
@@ -50,16 +51,29 @@ static void seat_caps(void *data,struct wl_seat *seat,uint32_t caps) {
 }
 static const struct wl_seat_listener seat_listener={.capabilities=seat_caps};
 static void ptr_enter(void *data,struct wl_pointer *p,uint32_t serial,struct wl_surface *s,wl_fixed_t x,wl_fixed_t y) {
-    (void)data;(void)p;(void)serial;(void)s;(void)x;(void)y;
+    struct app *a=data;
+    if(getenv("SUPRA_HOST_POINTER_BRIDGE")){
+        check(s==a->outer_surface,"outer pointer entered unexpected surface");
+        wl_pointer_set_cursor(p,serial,NULL,0,0);
+        fprintf(stderr,"SUPRA_HOST_POINTER E %d %d\n",wl_fixed_to_int(x),wl_fixed_to_int(y));
+    }
 }
 static void ptr_leave(void *data,struct wl_pointer *p,uint32_t serial,struct wl_surface *s) {
-    (void)data;(void)p;(void)serial;(void)s;
+    (void)p;(void)serial;struct app *a=data;
+    if(getenv("SUPRA_HOST_POINTER_BRIDGE")){
+        check(s==a->outer_surface,"outer pointer left unexpected surface");
+        fputs("SUPRA_HOST_POINTER L\n",stderr);
+    }
 }
 static void ptr_motion(void *data,struct wl_pointer *p,uint32_t time,wl_fixed_t x,wl_fixed_t y) {
-    (void)data;(void)p;(void)time;(void)x;(void)y;
+    (void)data;(void)p;(void)time;
+    if(getenv("SUPRA_HOST_POINTER_BRIDGE"))
+        fprintf(stderr,"SUPRA_HOST_POINTER M %d %d\n",wl_fixed_to_int(x),wl_fixed_to_int(y));
 }
 static void ptr_button(void *data,struct wl_pointer *p,uint32_t serial,uint32_t time,uint32_t button,uint32_t state) {
-    (void)data;(void)p;(void)serial;(void)time;(void)button;(void)state;
+    (void)data;(void)p;(void)serial;(void)time;
+    if(getenv("SUPRA_HOST_POINTER_BRIDGE"))
+        fprintf(stderr,"SUPRA_HOST_POINTER B %u %u\n",button,state);
 }
 static void ptr_axis(void *data,struct wl_pointer *p,uint32_t time,uint32_t axis,wl_fixed_t value) {
     (void)data;(void)p;(void)time;(void)axis;(void)value;
@@ -286,6 +300,7 @@ int main(void) {
     }
     if (getenv("SUPRA_SERVER_MULTISURFACE")) multi_surface_fixture(&a);
     struct wl_surface *surface = wl_compositor_create_surface(a.compositor);
+    a.outer_surface=surface;
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(a.wm, surface);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
     xdg_surface_add_listener(xdg, &surface_listener, &s);

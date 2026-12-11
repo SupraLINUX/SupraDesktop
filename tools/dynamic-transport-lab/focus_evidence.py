@@ -1,7 +1,7 @@
 """Independent synthetic input oracle; client callbacks and server trace."""
 import re
 
-def verify_focus(out,lines):
+def verify_focus(out,lines,host=False):
     expected={
         "a":["E 8 8","B 272 1","M 80 8","B 272 0","L"],
         "b":["E 48 8","B 272 1","B 272 0"],
@@ -18,13 +18,24 @@ def verify_focus(out,lines):
         kinds={"E":"enter","L":"leave","M":"motion","B":"button"}
         if actual!=wanted or wire!=[kinds[x[0]] for x in wanted]:
             raise ValueError(f"client {name}: unexpected actual wire events {actual} {wire}")
+    if host:
+        from host_input import verify_host
+        input_done=verify_host(out,lines)
+        # First group contains four host events; identify its last release
+        # by its position in the ordered input completion sequence.
+        first_group_end=[i for i,x in enumerate(lines) if x.startswith("INPUT_DONE ")][3]
+    else:
+        input_done=["INPUT_DONE raise-a","INPUT_DONE focus-b","INPUT_DONE focus-c"]
+        first_group_end=lines.index(input_done[0])
     for prefix,wanted in (("FOCUS ",["FOCUS 1","FOCUS 2","FOCUS 3"]),
                           ("SEAT_RETIRED ",["SEAT_RETIRED 1 true","SEAT_RETIRED 2 true","SEAT_RETIRED 3 true"]),
-                          ("INPUT_DONE ",["INPUT_DONE raise-a","INPUT_DONE focus-b","INPUT_DONE focus-c"])):
+                          ("INPUT_DONE ",input_done)):
         if [x for x in lines if x.startswith(prefix)]!=wanted:
             raise ValueError("invalid canonical focus or retirement")
     order=["FRAME 2 frame-2.rgba","FOCUS 1","FRAME 3 frame-3.rgba",
-           "INPUT_DONE raise-a","SEAT_RETIRED 1 true","FOCUS 2",
+           "SEAT_RETIRED 1 true","FOCUS 2",
            "SEAT_RETIRED 2 true","FOCUS 3","SEAT_RETIRED 3 true","SEAT_CLEAN"]
+    if not lines.index("FRAME 3 frame-3.rgba")<first_group_end<lines.index("SEAT_RETIRED 1 true"):
+        raise ValueError("raise group completion out of order")
     if sorted(lines.index(x) for x in order)!=[lines.index(x) for x in order]:
         raise ValueError("focus lifecycle out of order")

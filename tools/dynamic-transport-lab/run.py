@@ -11,7 +11,8 @@ import time
 
 server, client, output, *mode = sys.argv[1:]
 resize = len(mode)==2 and mode[0]=="resize"
-focus = len(mode)==2 and mode[0]=="focus"
+host_focus = len(mode)==2 and mode[0]=="host-focus"
+focus = len(mode)==2 and mode[0] in ("focus","host-focus")
 xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize or focus
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
@@ -43,9 +44,9 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG"):
         env.pop(name, None)
     log = out / "server.log"
-    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7) if nested else nullcontext(None)
+    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7,host_input=host_focus) if nested else nullcontext(None)
     with outer as presenter, log.open("w") as stream:
-        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else ["focus"] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else ["host-focus" if host_focus else "focus"] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
         try:
@@ -74,9 +75,21 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                 if presenter is not None:
                     wait_marker(log, f"FRAME {number} frame-{number}.rgba", proc)
                     presenter.submit(number)
+            forwarded_counts={}
             def exercise(command,*clients):
-                send(proc,command+"\n")
-                wait_marker(log,"INPUT_DONE "+command+"\n",proc)
+                def forward(event):
+                    send(proc,event+"\n")
+                    marker="INPUT_DONE "+event+"\n"
+                    deadline=time.monotonic()+10
+                    # Count observed events from prior calls, not a stale match.
+                    wanted=forwarded_counts.get(event,0)+1
+                    while log.read_text().count(marker)<wanted:
+                        require(proc.poll() is None,"server exited before input")
+                        if time.monotonic()>=deadline: raise TimeoutError(marker)
+                        time.sleep(.02)
+                    forwarded_counts[event]=wanted
+                if host_focus: presenter.host_events(command,forward)
+                else: forward(command)
                 for p in clients:
                     send(p,"p")
                     require(bool(select.select([p.stdout],[],[],8)[0]),"pointer drain timeout")
@@ -201,7 +214,7 @@ if xdg:
     require(lines.count(f"XDG_CLEAN 4 {frame_count} 0")==1, "missing scene cleanup")
     if focus:
         from focus_evidence import verify_focus
-        verify_focus(out,lines)
+        verify_focus(out,lines,host_focus)
     if resize:
         geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
                   for x in lines if x.startswith("GEOMETRY ")]
@@ -218,13 +231,17 @@ if xdg:
                   composed_cpu_bytes=frame_count*96*32*4,output_readback_verified=True)
     if nested:
         from live_output import verify_readback
-        verify_readback(out,frame_count)
+        verify_readback(out,frame_count,host_focus)
         report.update(schema=3,outer_wayland_readback_verified=True,outer_frames=frame_count,
                       outer_buffer_releases=frame_count,physical_presentation_verified=False)
         if focus:
             report.update(schema=5,synthetic_pointer_wire_verified=True,
                           canonical_focus_and_raise_verified=True,implicit_grab_verified=True,
                           focus_retirement_verified=True,physical_input_verified=False)
+            if host_focus:
+                report.update(schema=6,outer_wayland_pointer_callbacks_verified=True,
+                              outer_to_inner_input_forwarding_verified=True,
+                              synthetic_stimulus="private-xvfb",host_pointer_events=9)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,
