@@ -10,6 +10,7 @@ lab=tools/dynamic-transport-lab
 mkdir -p "$work/probe/src"
 cp "$lab/server.rs" "$work/probe/src/main.rs"
 cp "$lab/xdg.rs" "$work/probe/src/xdg.rs"
+cp "$lab/seat.rs" "$work/probe/src/seat.rs"
 cp "$lab/transport-base.lock" "$out/transport-base.lock"
 printf '%s  %s\n' 5f123617a69026325fb065de2b8d33b009ee60576decb5540865d816b3411ae0 "$out/transport-base.lock" | sha256sum --check --strict
 cp "$out/transport-base.lock" "$work/probe/Cargo.lock"
@@ -66,3 +67,4 @@ cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -I"$work" \
 dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-output" xdg "$work/outer-client"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-resize" resize "$work/outer-client"
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-focus" focus "$work/outer-client"

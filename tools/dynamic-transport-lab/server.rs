@@ -8,6 +8,7 @@ use std::{
 use supra_window::{async_commit::AsyncCoordinator, clients::ClientId, buffers::BufferId};
 use std::{collections::BTreeMap, sync::Mutex};
 mod xdg;
+mod seat;
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     backend::{ClientData, ClientId as WireClientId, DisconnectReason},
@@ -176,20 +177,32 @@ fn output_mode(state: &State) -> bool { state.xdg.is_some() }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::args_os().nth(1).ok_or("private socket path required")?;
     let output = std::env::args_os().nth(2);
-    let resize = match std::env::args().nth(3).as_deref() {
-        None => false,
-        Some("resize") if output.is_some() => true,
-        _ => return Err("invalid lab resize mode".into()),
+    let (resize,focus) = match std::env::args().nth(3).as_deref() {
+        None => (false,false),
+        Some("resize") if output.is_some() => (true,false),
+        Some("focus") if output.is_some() => (false,true),
+        _ => return Err("invalid lab mode".into()),
     };
+    let commands=if focus {
+        let (tx,rx)=std::sync::mpsc::sync_channel(8);
+        thread::spawn(move || {
+            use std::io::BufRead;
+            for line in io::stdin().lock().lines() {
+                match line {Ok(line)=>{if tx.send(line).is_err(){break;}},Err(_)=>break}
+            }
+        });
+        Some(rx)
+    } else {None};
     let listener = UnixListener::bind(Path::new(&socket))?;
     listener.set_nonblocking(true)?;
     let mut display = Display::<State>::new()?;
     let mut handle = display.handle();
     handle.create_global::<State, wl_shm::WlShm, _>(1, ());
     if output.is_some() { xdg::globals(&handle); }
+    if focus {seat::global(&handle);}
     let mut state = State {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0, resize,
-        xdg: output.map(|p| xdg::Scene::new(p.into())), wire_buffers: BTreeMap::new(),
+        xdg: output.map(|p| xdg::Scene::new(p.into(),focus)), wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });
     emit("READY".to_owned());
@@ -214,6 +227,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
         state.reap();
+        if let Some(rx)=&commands {
+            while let Ok(command)=rx.try_recv() {
+                state.xdg.as_mut().ok_or("missing scene")?.input(&mut state.core,&command)?;
+            }
+            display.flush_clients()?;
+        }
         thread::sleep(Duration::from_millis(5));
     }
     if state.imported != 4 || state.core.retained_buffers() != 0 || state.core.active_uses() != 0 {

@@ -1,0 +1,121 @@
+//! Disposable synthetic seat: canonical input policy, real wl_pointer events.
+use std::{collections::BTreeMap,fs::File,sync::Arc};
+use super::{State,Connection,emit};
+use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{Origin,Point,pointer::{Pointer,Event}}};
+use wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New,Resource,
+    backend::ClientId as WireClientId,protocol::{wl_seat,wl_pointer,wl_surface}};
+type Core=AsyncCoordinator<Arc<File>>;
+const OUTPUT:Size=Size{width:96,height:32};
+#[derive(Default)]
+pub(super) struct Seat {
+    policy:Pointer,
+    surfaces:BTreeMap<WindowId,(usize,wl_surface::WlSurface)>,
+    pointers:BTreeMap<usize,wl_pointer::WlPointer>,
+    serial:u32,sequence:usize,
+}
+impl Seat {
+    pub(super) fn surface(&mut self,id:WindowId,ordinal:usize,resource:wl_surface::WlSurface){
+        self.surfaces.insert(id,(ordinal,resource));
+    }
+    pub(super) fn retire(&mut self,id:WindowId,core:&Core){
+        self.policy.retire(id);
+        if let Some((ordinal,_))=self.surfaces.remove(&id) {
+            emit(format!("SEAT_RETIRED {ordinal} {}",core.coordinator().focus().is_none()));
+        }
+    }
+    fn deliver(&mut self,events:Vec<Event>)->Result<(),String>{
+        for e in events {
+            let window=match e {Event::Enter(h)|Event::Motion(h)=>h.window,
+                Event::Leave(id)|Event::Button{window:id,..}=>id};
+            let (ordinal,surface)=self.surfaces.get(&window).cloned().ok_or("missing surface")?;
+            let pointer=self.pointers.get(&ordinal).cloned().ok_or("missing pointer")?;
+            if !surface.is_alive()||!pointer.is_alive(){return Err("dead resource".into());}
+            self.serial=self.serial.checked_add(1).ok_or("serial overflow")?;
+            let n=self.serial;
+            match e {
+                Event::Enter(h)=>{pointer.enter(n,&surface,h.local.x as f64,h.local.y as f64);
+                    emit(format!("POINTER {ordinal} E {} {}",h.local.x,h.local.y));}
+                Event::Leave(_)=>{pointer.leave(n,&surface);emit(format!("POINTER {ordinal} L"));}
+                Event::Motion(h)=>{pointer.motion(n,h.local.x as f64,h.local.y as f64);
+                    emit(format!("POINTER {ordinal} M {} {}",h.local.x,h.local.y));}
+                Event::Button{code,pressed,..}=>{
+                    pointer.button(n,n,code,if pressed{wl_pointer::ButtonState::Pressed}else{wl_pointer::ButtonState::Released});
+                    emit(format!("POINTER {ordinal} B {code} {}",u8::from(pressed)));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn motion(&mut self,core:&Core,origins:&[Origin],p:Point)->Result<(),String>{
+        let events=self.policy.motion(core.coordinator(),OUTPUT,origins,p).map_err(|e|format!("{e:?}"))?;
+        self.deliver(events)
+    }
+    fn button(&mut self,core:&Core,origins:&[Origin],pressed:bool)->Result<(),String>{
+        let events=self.policy.button(core.coordinator(),OUTPUT,origins,272,pressed).map_err(|e|format!("{e:?}"))?;
+        self.deliver(events)
+    }
+    fn focus(&self,core:&mut Core,origins:&[Origin],p:Point)->Result<(),String>{
+        let hit=core.activate_at(OUTPUT,origins,p).map_err(|e|format!("{e:?}"))?.ok_or("focus miss")?;
+        if core.coordinator().focus()!=Some(hit.window){return Err("canonical focus mismatch".into());}
+        emit(format!("FOCUS {}",self.surfaces.get(&hit.window).ok_or("missing focus resource")?.0));
+        Ok(())
+    }
+    pub(super) fn exercise(&mut self,core:&mut Core,origins:&[Origin],command:&str)->Result<(),String>{
+        let a=Point{x:8,y:8};let b=Point{x:80,y:8};
+        match (self.sequence,command) {
+            (0,"raise-a")=>{
+                self.motion(core,origins,a)?;self.button(core,origins,true)?;
+                self.focus(core,origins,a)?;self.motion(core,origins,b)?;self.button(core,origins,false)?;
+            }
+            (1,"focus-b")=>{
+                if core.coordinator().focus().is_some(){return Err("dead focus retained".into());}
+                self.button(core,origins,true)?;self.focus(core,origins,b)?;self.button(core,origins,false)?;
+            }
+            (2,"focus-c")=>{
+                if core.coordinator().focus().is_some(){return Err("dead focus retained".into());}
+                self.motion(core,origins,a)?;self.button(core,origins,true)?;
+                self.focus(core,origins,a)?;self.button(core,origins,false)?;
+            }
+            _=>return Err("invalid private fixture command".into()),
+        }
+        self.sequence+=1;Ok(())
+    }
+    pub(super) fn finish(&self)->Result<(),String>{
+        if self.sequence!=3||!self.surfaces.is_empty()||!self.pointers.is_empty(){
+            return Err("incomplete seat retirement".into());
+        }
+        emit("SEAT_CLEAN".to_owned());Ok(())
+    }
+}
+pub(super) fn global(handle:&DisplayHandle){handle.create_global::<State,wl_seat::WlSeat,_>(1,());}
+impl GlobalDispatch<wl_seat::WlSeat,()> for State {
+    fn bind(_: &mut Self,_:&DisplayHandle,c:&Client,new:New<wl_seat::WlSeat>,_:&(),init:&mut DataInit<'_,Self>){
+        let ordinal=c.get_data::<Connection>().expect("connection").ordinal;
+        init.init(new,ordinal).capabilities(wl_seat::Capability::Pointer);
+    }
+}
+impl Dispatch<wl_seat::WlSeat,usize> for State {
+    fn request(s:&mut Self,_:&Client,r:&wl_seat::WlSeat,req:wl_seat::Request,ordinal:&usize,_:&DisplayHandle,init:&mut DataInit<'_,Self>){
+        match req {
+            wl_seat::Request::GetPointer{id}=>{
+                let p=init.init(id,*ordinal);
+                let seat=s.xdg.as_mut().unwrap().seat.as_mut().unwrap();
+                if seat.pointers.contains_key(ordinal){r.post_error(0u32,"duplicate fixture pointer");}
+                else {seat.pointers.insert(*ordinal,p);}
+            }
+            wl_seat::Request::GetKeyboard{id}=>{init.post_error(id,0u32,"keyboard outside fixture");}
+            wl_seat::Request::GetTouch{id}=>{init.post_error(id,0u32,"touch outside fixture");}
+            _=>r.post_error(0u32,"unsupported seat request"),
+        }
+    }
+}
+impl Dispatch<wl_pointer::WlPointer,usize> for State {
+    fn request(_: &mut Self,_:&Client,r:&wl_pointer::WlPointer,req:wl_pointer::Request,_:&usize,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
+        match req {wl_pointer::Request::SetCursor{surface:None,..}=>{},_=>r.post_error(0u32,"cursor outside fixture")}
+    }
+    fn destroyed(s:&mut Self,_:WireClientId,r:&wl_pointer::WlPointer,ordinal:&usize){
+        if let Some(seat)=s.xdg.as_mut().and_then(|x|x.seat.as_mut()){
+            if seat.pointers.get(ordinal).is_some_and(|p|p.id()==r.id()){seat.pointers.remove(ordinal);}
+        }
+    }
+}

@@ -34,6 +34,15 @@ impl<T> AsyncCoordinator<T> {
         Self {logical:Coordinator::default(),store:BackingStore::new(max_buffers,max_uses)}
     }
     pub fn coordinator(&self)->&Coordinator {&self.logical}
+    /// Trusted compositor policy; never a client authorization.
+    pub fn activate_at(&mut self,output:Size,origins:&[crate::input::Origin],point:crate::input::Point)
+        ->Result<Option<crate::input::Hit>,crate::input::Error> {
+        let hit=crate::input::hit_test(&self.logical,output,origins,point)?;
+        if let Some(target)=hit {
+            self.logical.activate(target.window).map_err(|e|crate::input::Error::Core(e.into()))?;
+        }
+        Ok(hit)
+    }
     pub fn retained_buffers(&self)->usize {self.store.retained_buffers()}
     pub fn active_uses(&self)->usize {self.store.active_uses()}
     pub fn connect(&mut self)->Result<ClientId,Error> {Ok(self.logical.connect()?)}

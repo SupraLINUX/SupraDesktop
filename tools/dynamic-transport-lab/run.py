@@ -11,7 +11,8 @@ import time
 
 server, client, output, *mode = sys.argv[1:]
 resize = len(mode)==2 and mode[0]=="resize"
-xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize
+focus = len(mode)==2 and mode[0]=="focus"
+xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize or focus
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
 from contextlib import nullcontext
@@ -42,9 +43,9 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG"):
         env.pop(name, None)
     log = out / "server.log"
-    outer = LiveOutput(mode[1], out, env) if nested else nullcontext(None)
+    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7) if nested else nullcontext(None)
     with outer as presenter, log.open("w") as stream:
-        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else []), stdout=stream, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else ["focus"] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
         try:
@@ -73,33 +74,45 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                 if presenter is not None:
                     wait_marker(log, f"FRAME {number} frame-{number}.rgba", proc)
                     presenter.submit(number)
+            def exercise(command,*clients):
+                send(proc,command+"\n")
+                wait_marker(log,"INPUT_DONE "+command+"\n",proc)
+                for p in clients:
+                    send(p,"p")
+                    require(bool(select.select([p.stdout],[],[],8)[0]),"pointer drain timeout")
+                    require(p.stdout.readline()==b"PUMP\n","pointer drain failed")
             a = start("a", 17)
             wa = ready(a, 17)
             present(1)
             b = start("b", 33)
             wb = ready(b, 33)
             present(2)
+            if focus:
+                exercise("raise-a",a,b)
+                present(3)
             require(wa == wb, "independent clients did not reuse wire IDs")
             send(a, "x")
             require(a.wait(timeout=8) == 0, "A disconnect failed")
             wait_marker(log, "DISCONNECT 1 ", proc)
             require(b.poll() is None, "B died with A")
-            present(3)
+            present(4 if focus else 3)
+            if focus: exercise("focus-b",b)
             send(b, "n")
             wb2 = ready(b, 34)
-            present(4)
+            present(5 if focus else 4)
             c = start("c", 51)
             wc = ready(c, 51)
-            present(5)
+            present(6 if focus else 5)
             require(wc == wa, "replacement client did not reuse wire ID")
             send(b, "q")
             require(b.wait(timeout=8) == 0, "B cleanup failed")
             wait_marker(log, "DISCONNECT 2 ", proc)
-            present(6)
+            present(7 if focus else 6)
+            if focus: exercise("focus-c",c)
             send(c, "q")
             require(c.wait(timeout=8) == 0, "C cleanup failed")
             require(proc.wait(timeout=8) == 0, "server cleanup failed")
-            present(7)
+            present(8 if focus else 7)
             if presenter is not None:
                 presenter.finish()
         finally:
@@ -159,7 +172,9 @@ if xdg:
     scenes = [[(0,17)],[(0,17),(32,33)],[(32,33)],[(32,34)],
               [(32,34),(0,51)],[(0,51)],[]]
     frames = [re.fullmatch(r"FRAME (\d+) (frame-\d+\.rgba)", x) for x in lines if x.startswith("FRAME ")]
-    require(len(frames)==7 and all(frames), "wrong frame count")
+    if focus: scenes.insert(2,[(32,33),(0,17)])
+    frame_count=8 if focus else 7
+    require(len(frames)==frame_count and all(frames), "wrong frame count")
     for i, layers in enumerate(scenes,1):
         require(frames[i-1].groups()==(str(i),f"frame-{i}.rgba"), "wrong frame identity")
         expected_pixels = bytearray()
@@ -179,11 +194,14 @@ if xdg:
     require([m.groups() for m in configs]==[m.groups() for m in acks], "canonical ack mismatch")
     require([int(m[3]) for m in configs]==list(range(1,5 if resize else 4)), "serial reused")
     require(len(commits)==len(releases)==4 and all(commits+releases), "missing canonical commit/release")
-    for m,rel,record,generation,frame_no in zip(commits,releases,records,[2,2,3,2],[1,2,4,5],strict=True):
+    for m,rel,record,generation,frame_no in zip(commits,releases,records,[2,2,3,2],([1,2,5,6] if focus else [1,2,4,5]),strict=True):
         require((m[1],m[4],m[5],m[6])==(record[1],record[4],record[5],record[6]), "commit backing mismatch")
         require(int(m[3])==generation and rel.groups()==(m[1],m[2],record[3],record[4]), "release identity mismatch")
         require(lines.index(m[0])<lines.index(frames[frame_no-1][0])<lines.index(rel[0]), "release before CPU readback")
-    require(lines.count("XDG_CLEAN 4 7 0")==1, "missing scene cleanup")
+    require(lines.count(f"XDG_CLEAN 4 {frame_count} 0")==1, "missing scene cleanup")
+    if focus:
+        from focus_evidence import verify_focus
+        verify_focus(out,lines)
     if resize:
         geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
                   for x in lines if x.startswith("GEOMETRY ")]
@@ -196,13 +214,17 @@ if xdg:
                 lines.index(frames[2][0])<lines.index(geometry[2][0])<lines.index(frames[3][0]),
                 "resize changed pixels before actual replacement commit")
     report.update(schema=2,surface_commit_verified=True,xdg_configure_ack_verified=True,
-                  canonical_lease_release_verified=True,composed_cpu_frames=7,
-                  composed_cpu_bytes=7*96*32*4,output_readback_verified=True)
+                  canonical_lease_release_verified=True,composed_cpu_frames=frame_count,
+                  composed_cpu_bytes=frame_count*96*32*4,output_readback_verified=True)
     if nested:
         from live_output import verify_readback
-        verify_readback(out)
-        report.update(schema=3,outer_wayland_readback_verified=True,outer_frames=7,
-                      outer_buffer_releases=7,physical_presentation_verified=False)
+        verify_readback(out,frame_count)
+        report.update(schema=3,outer_wayland_readback_verified=True,outer_frames=frame_count,
+                      outer_buffer_releases=frame_count,physical_presentation_verified=False)
+        if focus:
+            report.update(schema=5,synthetic_pointer_wire_verified=True,
+                          canonical_focus_and_raise_verified=True,implicit_grab_verified=True,
+                          focus_retirement_verified=True,physical_input_verified=False)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,

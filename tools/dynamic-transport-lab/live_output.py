@@ -18,10 +18,12 @@ sys.path.insert(0, str(ROOT))
 
 
 class LiveOutput:
-    def __init__(self, client, out, env):
+    def __init__(self, client, out, env, frames=7):
         self.client, self.out = client, out
         self.env = dict(env, WAYLAND_DISPLAY="supra-optical-output")
-        self.env["SUPRA_HOST_FRAME_COUNT"] = "7"
+        if frames not in (7,8): raise ValueError("unsupported frame count")
+        self.frames=frames
+        self.env["SUPRA_HOST_FRAME_COUNT"] = str(frames)
         for key in list(self.env):
             if key.startswith("SUPRA_SERVER_"):
                 self.env.pop(key)
@@ -104,7 +106,7 @@ class LiveOutput:
             view = view[count:]
 
     def submit(self, number):
-        if number != self.number+1 or not 1 <= number <= 7:
+        if number != self.number+1 or not 1 <= number <= self.frames:
             raise ValueError("out-of-order frame")
         data = (self.out/f"frame-{number}.rgba").read_bytes()
         if len(data)!=96*32*4 or any(a!=255 for a in data[3::4]):
@@ -119,9 +121,9 @@ class LiveOutput:
         self.number=number
 
     def finish(self):
-        if self.number!=7:
+        if self.number!=self.frames:
             raise ValueError("incomplete live sequence")
-        self.receive("RELEASE 7")
+        self.receive(f"RELEASE {self.frames}")
         if self.host.wait(timeout=10)!=0:
             raise RuntimeError("outer client failed")
         self.trace.flush()
@@ -147,11 +149,11 @@ class LiveOutput:
             self.trace.close()
 
 
-def verify_readback(out):
+def verify_readback(out,frames=7):
     from PIL import Image
     from evidence import verify_trace
     from readback import locate
-    verify_trace((out/"outer.trace").read_text(),expected_frames=7,width=96,height=32)
+    verify_trace((out/"outer.trace").read_text(),expected_frames=frames,width=96,height=32)
     readiness=json.loads((out/"startup/report.json").read_text())
     if readiness.get("ready") is not True or readiness.get("background_rgb")!=[34,68,102]:
         raise ValueError("missing host startup readiness")
@@ -165,7 +167,7 @@ def verify_readback(out):
         anchor=Image.frombytes("RGBA",(96,32),(out/"frame-2.rgba").read_bytes())
         x,y=locate(host,anchor)
     results=[]
-    for n in range(1,8):
+    for n in range(1,frames+1):
         with Image.open(out/f"host-frame-{n}.png") as host:
             if host.format!="PNG" or host.size!=(800,600):
                 raise ValueError("invalid independent capture")
@@ -175,10 +177,10 @@ def verify_readback(out):
             raise ValueError(f"outer readback mismatch in frame {n}")
         results.append({"frame":n,"x":x,"y":y,"pixels":96*32,
                         "different_pixels":0,"rgb_sha256":hashlib.sha256(actual).hexdigest()})
-    if len({item["rgb_sha256"] for item in results})!=7:
-        raise ValueError("fixture must contain seven distinct frames")
+    if len({item["rgb_sha256"] for item in results})!=frames:
+        raise ValueError("fixture must contain distinct frames")
     result={"schema":1,"host":"weston-headless-pixman","live_dynamic_wayland_server":True,
-            "host_frame_callbacks":7,"host_buffer_releases":7,"independent_host_capture":True,
+            "host_frame_callbacks":frames,"host_buffer_releases":frames,"independent_host_capture":True,
             "physical_presentation_verified":False,"gpu_verified":False,"frames":results}
     (out/"outer-readback-report.json").write_text(json.dumps(result,sort_keys=True)+"\n")
     print(json.dumps(result,sort_keys=True))

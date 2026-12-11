@@ -23,7 +23,7 @@ pub enum Error { InvalidOutput,InvalidLayout,Core(CoreError) }
 /// Frontmost mapped rectangle, half-open bounds, no overflow at signed
 /// extremes. Reject stale, missing or duplicate layout entries even on miss.
 /// A click on empty output leaves existing keyboard focus unchanged.
-pub fn hit_test(core:&CpuCoordinator,output:Size,origins:&[Origin],point:Point)->Result<Option<Hit>,Error> {
+pub fn hit_test(core:&impl SceneView,output:Size,origins:&[Origin],point:Point)->Result<Option<Hit>,Error> {
     if !output.valid() { return Err(Error::InvalidOutput); }
     let stacking=core.stacking();
     if origins.len()>MAX_ORIGINS||origins.len()!=stacking.len() { return Err(Error::InvalidLayout); }
@@ -49,3 +49,17 @@ pub fn hit_test(core:&CpuCoordinator,output:Size,origins:&[Origin],point:Point)-
 
 /// No second focus owner. Destroy/unmap/disconnect clears canonical focus.
 pub fn keyboard_target(core:&CpuCoordinator)->Option<WindowId> { core.focus() }
+
+/// Read-only canonical geometry shared by synchronous and leased import paths.
+pub trait SceneView {
+    fn stacking(&self)->&[WindowId];
+    fn mapped_size(&self,id:WindowId)->Option<Size>;
+}
+impl SceneView for CpuCoordinator {
+    fn stacking(&self)->&[WindowId] { self.stacking() }
+    fn mapped_size(&self,id:WindowId)->Option<Size> { self.mapped_size(id) }
+}
+impl SceneView for crate::commit::Coordinator {
+    fn stacking(&self)->&[WindowId] { self.stacking() }
+    fn mapped_size(&self,id:WindowId)->Option<Size> { self.window(id)?.committed() }
+}

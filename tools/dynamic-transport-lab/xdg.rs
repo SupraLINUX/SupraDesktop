@@ -1,5 +1,5 @@
 //! Controlled XDG v1 fixture, not a general compositor.
-use super::{State, Connection, Buffer, emit, BYTES};
+use super::{State, Connection, Buffer, emit, BYTES, seat::Seat};
 use std::{collections::BTreeMap, fs, os::unix::fs::FileExt, path::PathBuf, sync::Mutex};
 use supra_window::{WindowId, Size, async_commit::AsyncCoordinator, buffers::Completion,
     cpu_content::{Content, CopyBudget, Snapshot}};
@@ -21,18 +21,34 @@ struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgT
 pub(super) struct Scene {
     roles:BTreeMap<WindowId,Role>, content:BTreeMap<WindowId,(usize,Content)>,
     budget:CopyBudget, frame:Frame, out:PathBuf, frames:usize, commits:usize, serial:u32,
+    pub(super) seat:Option<Seat>,
 }
 impl Scene {
-    pub(super) fn new(out:PathBuf)->Self {
+    pub(super) fn new(out:PathBuf,focus:bool)->Self {
         Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
-            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0}
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(Seat::default)}
+    }
+    fn origins(&self,core:&Core)->Result<Vec<supra_window::input::Origin>,String> {
+        core.coordinator().stacking().iter().map(|&window|{
+            let (ordinal,_)=self.content.get(&window).ok_or("missing origin")?;
+            Ok(supra_window::input::Origin{window,position:supra_window::input::Point{
+                x:if ordinal%2==0 {32}else{0},y:0}})
+        }).collect()
+    }
+    pub(super) fn input(&mut self,core:&mut Core,command:&str)->Result<(),String> {
+        let origins=self.origins(core)?;
+        let before=core.coordinator().stacking().to_vec();
+        self.seat.as_mut().ok_or("no lab seat")?.exercise(core,&origins,command)?;
+        if core.coordinator().stacking()!=before.as_slice(){self.render(core)?;}
+        emit(format!("INPUT_DONE {command}"));Ok(())
     }
     fn render(&mut self,core:&Core)->Result<(),String> {
         let mut placements=Vec::new();
-        for &id in core.coordinator().stacking() {
-            let (ordinal,content)=self.content.get(&id).ok_or("mapped window lacks copied content")?;
+        for origin in self.origins(core)? {
+            let id=origin.window;
+            let (_,content)=self.content.get(&id).ok_or("mapped window lacks copied content")?;
             let surface=core.coordinator().surface(id).ok_or("missing surface")?;
-            placements.push(Placed{x:if ordinal%2==0 {32}else{0},y:0,
+            placements.push(Placed{x:origin.position.x.try_into().map_err(|_|"invalid x")?,y:origin.position.y.try_into().map_err(|_|"invalid y")?,
                 snapshot:Snapshot{window:id,generation:surface.generation(),state:surface.current(),content:content.clone()}});
         }
         self.frame.update(placements).map_err(|e|format!("{e:?}"))?;
@@ -45,15 +61,20 @@ impl Scene {
     }
     pub(super) fn retire(&mut self,core:&Core,windows:&[WindowId])->Result<(),String> {
         let mut changed=false;
-        for id in windows {self.roles.remove(id);changed |= self.content.remove(id).is_some();}
+        for id in windows {
+            self.roles.remove(id);changed |= self.content.remove(id).is_some();
+            if let Some(seat)=self.seat.as_mut(){seat.retire(*id,core);}
+        }
         if changed {self.render(core)?;}
         Ok(())
     }
     pub(super) fn finish(&self)->Result<(),String> {
-        if self.commits!=4 || self.frames!=7 || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
+        let frames=if self.seat.is_some(){8}else{7};
+        if let Some(seat)=self.seat.as_ref(){seat.finish()?;}
+        if self.commits!=4 || self.frames!=frames || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
             return Err(format!("unexpected XDG final state: commits={} frames={} roles={} bytes={}",self.commits,self.frames,self.roles.len(),self.budget.used()));
         }
-        emit("XDG_CLEAN 4 7 0".to_owned());Ok(())
+        emit(format!("XDG_CLEAN 4 {frames} 0"));Ok(())
     }
 }
 pub(super) fn globals(handle:&DisplayHandle) {
@@ -77,7 +98,9 @@ impl Dispatch<wl_compositor::WlCompositor,()> for State {
                     Ok(window)=>{
                         let d=Surface{ordinal:conn.ordinal,window,wire};
                         *surface.data::<SurfaceData>().unwrap().lock().unwrap()=Some(d);
-                        s.xdg.as_mut().unwrap().roles.insert(window,Role::default());
+                        let scene=s.xdg.as_mut().unwrap();
+                        scene.roles.insert(window,Role::default());
+                        if let Some(seat)=scene.seat.as_mut(){seat.surface(window,conn.ordinal,surface.clone());}
                     }
                     Err(e)=>r.post_error(0u32,format!("canonical create: {e:?}")),
                 }

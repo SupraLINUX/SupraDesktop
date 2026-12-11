@@ -18,6 +18,28 @@ static struct xdg_surface *xs;
 static struct xdg_toplevel *top;
 static int configured, released;
 static int suggested_width=64;
+static struct wl_seat *seat;
+static struct wl_pointer *pointer;
+static int has_pointer;
+static void caps(void*d,struct wl_seat*s,uint32_t c){(void)d;(void)s;has_pointer=(c&WL_SEAT_CAPABILITY_POINTER)!=0;}
+static const struct wl_seat_listener seat_listener={.capabilities=caps};
+static void enter(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s,wl_fixed_t x,wl_fixed_t y){
+    (void)d;(void)p;(void)serial;if(s!=surface)exit(13);
+    fprintf(stderr,"SUPRA_POINTER E %d %d\n",wl_fixed_to_int(x),wl_fixed_to_int(y));
+}
+static void leave(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s){
+    (void)d;(void)p;(void)serial;if(s!=surface)exit(13);fputs("SUPRA_POINTER L\n",stderr);
+}
+static void motion(void*d,struct wl_pointer*p,uint32_t time,wl_fixed_t x,wl_fixed_t y){
+    (void)d;(void)p;(void)time;fprintf(stderr,"SUPRA_POINTER M %d %d\n",wl_fixed_to_int(x),wl_fixed_to_int(y));
+}
+static void button(void*d,struct wl_pointer*p,uint32_t serial,uint32_t time,uint32_t code,uint32_t state){
+    (void)d;(void)p;(void)serial;(void)time;fprintf(stderr,"SUPRA_POINTER B %u %u\n",code,state);
+}
+static void axis(void*d,struct wl_pointer*p,uint32_t time,uint32_t a,wl_fixed_t v){
+    (void)d;(void)p;(void)time;(void)a;(void)v;exit(14);
+}
+static const struct wl_pointer_listener pointer_listener={.enter=enter,.leave=leave,.motion=motion,.button=button,.axis=axis};
 static void ping(void *d, struct xdg_wm_base *w, uint32_t serial) { (void)d; xdg_wm_base_pong(w,serial); }
 static const struct xdg_wm_base_listener wm_listener={.ping=ping};
 static void configure(void *d, struct xdg_surface *x, uint32_t serial) { (void)d; xdg_surface_ack_configure(x,serial); configured=1; }
@@ -39,6 +61,10 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
         compositor=wl_registry_bind(registry,name,&wl_compositor_interface,1);
     if (strcmp(interface,xdg_wm_base_interface.name)==0)
         wm=wl_registry_bind(registry,name,&xdg_wm_base_interface,1);
+    if (strcmp(interface,wl_seat_interface.name)==0){
+        seat=wl_registry_bind(registry,name,&wl_seat_interface,1);
+        wl_seat_add_listener(seat,&seat_listener,NULL);
+    }
 #endif
 }
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
@@ -93,6 +119,11 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0 || !shm) return 3;
 #ifdef XDG_FIXTURE
     if (!compositor || !wm) return 9;
+    if(seat){
+        if(wl_display_roundtrip(display)<0||!has_pointer)return 15;
+        pointer=wl_seat_get_pointer(seat);
+        if(!pointer||wl_pointer_add_listener(pointer,&pointer_listener,NULL)<0)return 16;
+    }
     xdg_wm_base_add_listener(wm,&wm_listener,NULL);
     surface=wl_compositor_create_surface(compositor);
     xs=xdg_wm_base_get_xdg_surface(wm,surface);
@@ -111,6 +142,9 @@ int main(int argc, char **argv) {
             if (wl_display_roundtrip(display) < 0) return 5;
             buffer = make_buffer(display, (unsigned char)(value + 1));
             if (!buffer) return 6;
+        } else if (command == 'p') {
+            if(wl_display_roundtrip(display)<0)return 17;
+            puts("PUMP");fflush(stdout);
         } else if (command == 'q') {
             wl_buffer_destroy(buffer);
             if (wl_display_roundtrip(display) < 0) return 7;
@@ -120,6 +154,8 @@ int main(int argc, char **argv) {
             wl_surface_destroy(surface);
             xdg_wm_base_destroy(wm);
             wl_compositor_destroy(compositor);
+            if(pointer)wl_pointer_destroy(pointer);
+            if(seat)wl_seat_destroy(seat);
             if(wl_display_roundtrip(display)<0) return 11;
 #endif
             wl_shm_destroy(shm);

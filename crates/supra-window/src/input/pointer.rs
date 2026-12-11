@@ -1,8 +1,8 @@
 //! Trusted logical pointer routing. The compositor owns device events;
 //! protocol serials, timestamps, cursor surfaces and keyboard state are
 //! separate transport concerns. One seat, bounded button set, integer points.
-use super::{hit_test,Error,Hit,Origin,Point};
-use crate::{Size,WindowId,cpu_content::CpuCoordinator};
+use super::{hit_test,Error,Hit,Origin,Point,SceneView};
+use crate::{Size,WindowId};
 use std::collections::BTreeSet;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -54,7 +54,7 @@ impl Pointer {
         if leave { vec![Event::Leave(window)] } else { Vec::new() }
     }
 
-    pub fn motion(&mut self,core:&CpuCoordinator,output:Size,origins:&[Origin],p:Point)->Result<Vec<Event>,Error> {
+    pub fn motion(&mut self,core:&impl SceneView,output:Size,origins:&[Origin],p:Point)->Result<Vec<Event>,Error> {
         let hit=hit_test(core,output,origins,p)?;
         if self.focus.is_some_and(|w|core.mapped_size(w).is_none()) { self.focus=None; }
         if self.grab.is_some_and(|w|core.mapped_size(w).is_none()) { self.grab=None; }
@@ -67,7 +67,7 @@ impl Pointer {
     /// Input source supplies balanced physical transitions. No client request
     /// can call this. Releases go to the original implicit grab owner; if
     /// that owner disappeared, held buttons are drained without retargeting.
-    pub fn button(&mut self,core:&CpuCoordinator,output:Size,origins:&[Origin],code:u32,pressed:bool)->Result<Vec<Event>,Error> {
+    pub fn button(&mut self,core:&impl SceneView,output:Size,origins:&[Origin],code:u32,pressed:bool)->Result<Vec<Event>,Error> {
         let p=self.position.ok_or(Error::InvalidLayout)?;
         let hit=hit_test(core,output,origins,p)?;
         if code==0||self.buttons.contains(&code)==pressed||(pressed&&self.buttons.len()>=32) { return Err(Error::InvalidLayout); }
