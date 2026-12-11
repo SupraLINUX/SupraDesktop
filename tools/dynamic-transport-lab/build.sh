@@ -74,8 +74,6 @@ dpkg-query -W xvfb xdotool >> "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-focus" host-focus "$work/outer-client"
 
 # Separate host keyboard lane; retain previous output-only client and six lanes.
-cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -DSUPRA_KEYBOARD_LAB -I"$work" \\
-    tools/nested-output-lab/client.c tools/nested-output-lab/keyboard_client.c \\
-    "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/outer-keyboard-client"
+cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -DSUPRA_KEYBOARD_LAB -I"$work" tools/nested-output-lab/client.c tools/nested-output-lab/keyboard_client.c "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/outer-keyboard-client"
 dpkg-query -W libxkbcommon-dev >> "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-keyboard" host-keyboard "$work/outer-keyboard-client"

@@ -181,7 +181,8 @@ impl State {
             if size.is_some(){return Err("initial commit must be empty".into());}
             let top=role.top.as_ref().ok_or("missing toplevel")?;
             let x=role.xdg.as_ref().ok_or("missing XDG resource")?;
-            self.core.commit(conn,d.wire,None).map_err(|e|format!("{e:?}"))?;
+            let initial=self.core.commit(conn,d.wire,None).map_err(|e|format!("{e:?}"))?;
+            if initial.lease.is_some(){return Err("initial empty commit returned a lease".into());}
             scene.serial=scene.serial.checked_add(1).ok_or("serial overflow")?;
             self.core.configure(d.window,scene.serial,SIZE).map_err(|e|format!("{e:?}"))?;
             top.configure(64,32,Vec::new());x.configure(scene.serial);role.configured=true;
