@@ -31,10 +31,17 @@ class LiveOutput:
 
     def __enter__(self):
         try:
+            # Socket availability and frame callbacks do not guarantee
+            # completion of desktop-shell's startup animation.
+            config = self.out/"weston-private.ini"
+            config.write_text("[shell]\nstartup-animation=none\nanimation=none\n"
+                              "close-animation=none\nfocus-animation=none\n"
+                              "background-image=\nbackground-color=0xff224466\n"
+                              "panel-position=none\nlocking=false\n")
             self.weston = subprocess.Popen(
                 ["weston", "--backend=headless-backend.so", "--use-pixman",
                  "--socket=supra-optical-output", "--width=800", "--height=600",
-                 "--idle-time=0", "--no-config", "--debug",
+                 "--idle-time=0", "--config="+str(config), "--debug",
                  "--log=" + str(self.out/"weston.log")], env=self.env)
             socket = Path(self.env["XDG_RUNTIME_DIR"])/self.env["WAYLAND_DISPLAY"]
             deadline = time.monotonic()+10
@@ -42,6 +49,35 @@ class LiveOutput:
                 if self.weston.poll() is not None or time.monotonic()>=deadline:
                     raise RuntimeError("private Weston startup failed")
                 time.sleep(.05)
+            # Observe a stable non-black desktop before starting the first
+            # inner client. Preserve every readiness capture, never discard
+            # a mismatching frame from the actual seven-frame experiment.
+            from PIL import Image
+            ready = self.out/"startup"
+            ready.mkdir()
+            deadline = time.monotonic()+15
+            attempts = 0
+            while True:
+                if self.weston.poll() is not None or time.monotonic()>=deadline:
+                    raise RuntimeError("private Weston desktop never became ready")
+                attempts += 1
+                attempt = ready/str(attempts)
+                attempt.mkdir()
+                subprocess.run(["bash",str(ROOT/"capture.sh"),str(attempt),"0"],
+                               env=self.env,check=True,timeout=16)
+                with Image.open(attempt/"host-frame-0.png") as im:
+                    pixels = im.convert("RGB")
+                    # Flat configured background must fill the central
+                    # region, not merely show a non-black startup artifact.
+                    region = pixels.crop((200,150,600,450))
+                    expected = (34,68,102)
+                    if (im.size==(800,600) and
+                            region.getextrema()==tuple((v,v) for v in expected)):
+                        break
+                time.sleep(.1)
+            (ready/"report.json").write_text(json.dumps(
+                {"attempts":attempts,"background_rgb":[34,68,102],
+                 "ready":True},sort_keys=True)+"\n")
             self.trace = (self.out/"outer.trace").open("w")
             self.host = subprocess.Popen([self.client], env=dict(self.env, WAYLAND_DEBUG="client"),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -116,6 +152,12 @@ def verify_readback(out):
     from evidence import verify_trace
     from readback import locate
     verify_trace((out/"outer.trace").read_text(),expected_frames=7,width=96,height=32)
+    readiness=json.loads((out/"startup/report.json").read_text())
+    if readiness.get("ready") is not True or readiness.get("background_rgb")!=[34,68,102]:
+        raise ValueError("missing host startup readiness")
+    with Image.open(out/"startup"/str(readiness["attempts"])/"host-frame-0.png") as initial:
+        if initial.size!=(800,600) or initial.convert("RGB").crop((200,150,600,450)).getextrema()!=((34,34),(68,68),(102,102)):
+            raise ValueError("invalid startup reference")
     # The two-overlapping-window frame gives a nonuniform anchor; locate
     # it independently, then require identical geometry for the entire
     # live sequence, including the otherwise ambiguous final black frame.
