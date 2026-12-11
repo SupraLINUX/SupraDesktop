@@ -146,3 +146,5 @@ M02 live dynamic XDG → private Weston output gate IMPLEMENTED pending CI. Focu
 M02 live dynamic XDG → private Weston output PASS at 867852b. Actual configure/ack and resize using imported geometry IMPLEMENTED pending CI. Focus/input, general shell, production backend and GPU remain open.
 
 M02: live resize PASS; synthetic input through canonical hit-test/pointer policy and real wl_pointer wire delivery with visible raise PASS at 9c79943. Next: real outer seat events and keyboard/activation, then interactive resize; M02 remains open, production backend not selected.
+
+M02: real outer Wayland pointer callback → canonical inner focus and visible composition PASS at baf294f; runner-only virtual stimulus. Next keyboard/activation and combined interactive resize, then GPU; production backend not adopted and M02 remains open.
