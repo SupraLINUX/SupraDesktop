@@ -175,3 +175,59 @@ fn keyboard_bounds_and_modifier_state_survive_rejected_input() {
     assert_eq!(k.key(i.coordinator(),257,true,normal).unwrap(),vec![
         Event::Key{window:a,code:257,pressed:true}]);
 }
+
+#[test]
+fn leased_keyboard_uses_canonical_focus_across_three_client_lifetimes() {
+    use supra_window::async_commit::AsyncCoordinator;
+    use input::keyboard::{Event,Keyboard,Modifiers,Error as KeyError};
+    let mut c=AsyncCoordinator::new(3,3);
+    let size=Size{width:8,height:6};
+    let map=|c:&mut AsyncCoordinator<u8>,serial:u32| {
+        let client=c.connect().unwrap();
+        let window=c.create(client,1).unwrap();
+        c.configure(window,serial,size).unwrap();
+        c.acknowledge(client,1,serial).unwrap();
+        let buffer=c.register_buffer(client,2,0).unwrap();
+        c.attach(client,1,Some(buffer)).unwrap();
+        let lease=c.commit(client,1,Some(size)).unwrap().lease.unwrap();
+        c.complete(lease).unwrap();
+        (client,window)
+    };
+    let (ca,a)=map(&mut c,1);
+    let (cb,b)=map(&mut c,2);
+    let origins=[origin(a,0,0),origin(b,10,0)];
+    let mut k=Keyboard::default();
+    let normal=Modifiers::default();
+    let shift=Modifiers{depressed:1,..normal};
+    let enter=|window,keys|Event::Enter{window,keys};
+    let mods=|window,state|Event::Modifiers{window,state};
+    let key=|window,code,pressed|Event::Key{window,code,pressed};
+
+    assert!(k.key(c.coordinator(),42,true,shift).unwrap().is_empty());
+    c.activate_at(OUTPUT,&origins,point(1,1)).unwrap();
+    assert_eq!(k.sync(c.coordinator()),vec![enter(a,vec![42]),mods(a,shift)]);
+    assert_eq!(k.key(c.coordinator(),30,true,shift).unwrap(),vec![key(a,30,true)]);
+    c.activate_at(OUTPUT,&origins,point(11,1)).unwrap();
+    assert_eq!(k.sync(c.coordinator()),vec![Event::Leave(a),enter(b,vec![30,42]),mods(b,shift)]);
+    c.disconnect(cb).unwrap();
+    k.retire(b);
+    assert_eq!(input::keyboard_target(c.coordinator()),None);
+    assert!(k.sync(c.coordinator()).is_empty());
+    assert!(k.key(c.coordinator(),30,false,shift).unwrap().is_empty());
+
+    let (cc,z)=map(&mut c,3);
+    assert_ne!(z,b);
+    assert_ne!(z,a);
+    c.activate_at(OUTPUT,&[origin(a,0,0),origin(z,10,0)],point(11,1)).unwrap();
+    assert_eq!(k.key(c.coordinator(),31,false,normal),Err(KeyError::UnbalancedKey));
+    assert_eq!(k.sync(c.coordinator()),vec![enter(z,vec![42]),mods(z,shift)]);
+    assert_eq!(k.key(c.coordinator(),42,false,normal).unwrap(),vec![key(z,42,false),mods(z,normal)]);
+    c.attach(cc,1,None).unwrap();
+    c.commit(cc,1,None).unwrap();
+    assert_eq!(k.sync(c.coordinator()),vec![Event::Leave(z)]);
+    assert!(k.sync(c.coordinator()).is_empty());
+    c.disconnect(cc).unwrap();
+    c.disconnect(ca).unwrap();
+    assert_eq!(input::keyboard_target(c.coordinator()),None);
+    assert_eq!((c.active_uses(),c.retained_buffers()),(0,0));
+}

@@ -48,7 +48,19 @@ pub fn hit_test(core:&impl SceneView,output:Size,origins:&[Origin],point:Point)-
 }
 
 /// No second focus owner. Destroy/unmap/disconnect clears canonical focus.
-pub fn keyboard_target(core:&CpuCoordinator)->Option<WindowId> { core.focus() }
+pub fn keyboard_target(core:&impl FocusView)->Option<WindowId> { core.focused_window() }
+
+/// Read-only canonical keyboard focus shared across import paths.
+/// The seat does not own or mutate this focus.
+pub trait FocusView {
+    fn focused_window(&self)->Option<WindowId>;
+}
+impl FocusView for CpuCoordinator {
+    fn focused_window(&self)->Option<WindowId> { self.focus() }
+}
+impl FocusView for crate::commit::Coordinator {
+    fn focused_window(&self)->Option<WindowId> { self.focus() }
+}
 
 /// Read-only canonical geometry shared by synchronous and leased import paths.
 pub trait SceneView {

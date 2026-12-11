@@ -1,9 +1,9 @@
 //! Trusted seat keyboard state and delivery transitions, independent of
-//! renderer and wire. Canonical focus remains in CpuCoordinator. The last
+//! renderer and wire. Canonical focus remains in the coordinator. The last
 //! announced target is only a delivery cursor, never a focus authority.
 //! Backend serializes focus/resource transitions and device events.
-use super::keyboard_target;
-use crate::{cpu_content::CpuCoordinator,WindowId};
+use super::{keyboard_target,FocusView};
+use crate::WindowId;
 use std::collections::BTreeSet;
 
 const MAX_HELD:usize=256;
@@ -40,7 +40,7 @@ impl Keyboard {
     /// For destroyed resources call retire first; for live unmap call
     /// sync after the canonical commit but before destroying the surface.
     /// A transport failure must invalidate its affected resource.
-    pub fn sync(&mut self,core:&CpuCoordinator)->Vec<Event> {
+    pub fn sync(&mut self,core:&impl FocusView)->Vec<Event> {
         let next=keyboard_target(core);
         if self.announced==next { return Vec::new(); }
         let mut events=Vec::new();
@@ -63,7 +63,7 @@ impl Keyboard {
     /// Trusted keymap adapter provides resulting modifier state after each
     /// balanced physical transition. No keymap computation or repeat here.
     /// Rejected input changes neither the delivery cursor nor seat state.
-    pub fn key(&mut self,core:&CpuCoordinator,code:u32,pressed:bool,state:Modifiers)->Result<Vec<Event>,Error> {
+    pub fn key(&mut self,core:&impl FocusView,code:u32,pressed:bool,state:Modifiers)->Result<Vec<Event>,Error> {
         if !(1..=MAX_EVDEV_CODE).contains(&code) { return Err(Error::InvalidCode); }
         if self.held.contains(&code)==pressed { return Err(Error::UnbalancedKey); }
         if pressed&&self.held.len()>=MAX_HELD { return Err(Error::TooManyKeys); }
@@ -86,7 +86,7 @@ impl Keyboard {
 
     /// Trusted non-key state change, e.g. layout selection. Deliver only
     /// to keyboard focus in this lab (pointer-focus modifier policy omitted).
-    pub fn modifiers(&mut self,core:&CpuCoordinator,state:Modifiers)->Vec<Event> {
+    pub fn modifiers(&mut self,core:&impl FocusView,state:Modifiers)->Vec<Event> {
         let mut events=self.sync(core);
         events.extend(self.update_modifiers(state));
         events
