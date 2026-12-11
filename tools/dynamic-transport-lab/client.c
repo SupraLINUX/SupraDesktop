@@ -17,11 +17,12 @@ static struct wl_surface *surface;
 static struct xdg_surface *xs;
 static struct xdg_toplevel *top;
 static int configured, released;
+static int suggested_width=64;
 static void ping(void *d, struct xdg_wm_base *w, uint32_t serial) { (void)d; xdg_wm_base_pong(w,serial); }
 static const struct xdg_wm_base_listener wm_listener={.ping=ping};
 static void configure(void *d, struct xdg_surface *x, uint32_t serial) { (void)d; xdg_surface_ack_configure(x,serial); configured=1; }
 static const struct xdg_surface_listener xs_listener={.configure=configure};
-static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {(void)d;(void)t;(void)w;(void)h;(void)states;}
+static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {(void)d;(void)t;(void)states;if((w==64||w==48)&&h==32) suggested_width=w;else exit(12);}
 static void top_close(void *d,struct xdg_toplevel *t){(void)d;(void)t;}
 static const struct xdg_toplevel_listener top_listener={.configure=top_configure,.close=top_close};
 static void release(void *d,struct wl_buffer *b){(void)d;(void)b;released=1;}
@@ -60,16 +61,22 @@ static struct wl_buffer *make_buffer(struct wl_display *display, unsigned char v
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, sizeof bytes);
     close(fd); /* transport must own the actual received descriptor */
     if (!pool) return NULL;
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, 64, 32, 256, WL_SHM_FORMAT_XRGB8888);
+    int width=64;
+#ifdef XDG_FIXTURE
+    width=suggested_width;
+#endif
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, 32, 256, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     if (!buffer || wl_display_roundtrip(display) < 0) return NULL;
 #ifdef XDG_FIXTURE
     released=0;
     wl_buffer_add_listener(buffer,&buffer_listener,NULL);
     wl_surface_attach(surface,buffer,0,0);
-    wl_surface_damage(surface,0,0,64,32);
+    wl_surface_damage(surface,0,0,width,32);
     wl_surface_commit(surface);
     while (!released) if (wl_display_roundtrip(display)<0) return NULL;
+    /* Drain any resize configure sent with the release before reporting ready. */
+    if (wl_display_roundtrip(display)<0) return NULL;
 #endif
     printf("READY %u %u\n", wl_proxy_get_id((struct wl_proxy *)buffer), value);
     fflush(stdout);

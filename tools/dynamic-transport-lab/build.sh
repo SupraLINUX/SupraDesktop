@@ -65,3 +65,4 @@ cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -I"$work" \
     "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client) -o "$work/outer-client"
 dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-output" xdg "$work/outer-client"
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-resize" resize "$work/outer-client"

@@ -36,6 +36,7 @@ struct Buffer {
     connection: usize,
     registered: AtomicBool,
     canonical: Mutex<Option<BufferId>>,
+    layout: supra_window::cpu_content::Layout,
 }
 
 struct State {
@@ -43,6 +44,7 @@ struct State {
     live: Vec<Arc<Connection>>,
     accepted: usize,
     imported: usize,
+    resize: bool,
     xdg: Option<xdg::Scene>,
     wire_buffers: BTreeMap<BufferId, wl_buffer::WlBuffer>,
 }
@@ -111,12 +113,18 @@ impl Dispatch<wl_shm_pool::WlShmPool, Pool> for State {
                init: &mut DataInit<'_, Self>) {
         match request {
             wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, format } => {
+                let valid = offset == 0 && (width == 64 || (state.resize && width == 48))
+                    && height == 32 && stride == 256
+                    && format == WEnum::Value(wl_shm::Format::Xrgb8888);
+                let layout = supra_window::cpu_content::Layout {
+                    width: if valid { width as u32 } else { 0 }, height:32,
+                    stride:256,offset:0,format:supra_window::cpu_content::Format::Xrgb8888,
+                };
                 let buffer = init.init(id, Buffer {
                     connection: data.connection, registered: AtomicBool::new(false), canonical: Mutex::new(None),
+                    layout,
                 });
                 let wire = buffer.id().protocol_id();
-                let valid = offset == 0 && width == 64 && height == 32 && stride == 256
-                    && format == WEnum::Value(wl_shm::Format::Xrgb8888);
                 let Some(file) = data.file.as_ref().filter(|_| valid) else {
                     pool.post_error(0u32, "unsupported laboratory geometry");
                     return;
@@ -168,6 +176,11 @@ fn output_mode(state: &State) -> bool { state.xdg.is_some() }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = std::env::args_os().nth(1).ok_or("private socket path required")?;
     let output = std::env::args_os().nth(2);
+    let resize = match std::env::args().nth(3).as_deref() {
+        None => false,
+        Some("resize") if output.is_some() => true,
+        _ => return Err("invalid lab resize mode".into()),
+    };
     let listener = UnixListener::bind(Path::new(&socket))?;
     listener.set_nonblocking(true)?;
     let mut display = Display::<State>::new()?;
@@ -175,7 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     handle.create_global::<State, wl_shm::WlShm, _>(1, ());
     if output.is_some() { xdg::globals(&handle); }
     let mut state = State {
-        core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0,
+        core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0, resize,
         xdg: output.map(|p| xdg::Scene::new(p.into())), wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });

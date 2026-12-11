@@ -2,14 +2,14 @@
 use super::{State, Connection, Buffer, emit, BYTES};
 use std::{collections::BTreeMap, fs, os::unix::fs::FileExt, path::PathBuf, sync::Mutex};
 use supra_window::{WindowId, Size, async_commit::AsyncCoordinator, buffers::Completion,
-    cpu_content::{Content, CopyBudget, Layout, Format, Snapshot}};
+    cpu_content::{Content, CopyBudget, Snapshot}};
 use supra_render_cpu::{Frame, Placed};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
     backend::ClientId as WireClientId, protocol::{wl_compositor, wl_surface, wl_region}};
 use wayland_protocols::xdg::shell::server::{xdg_wm_base, xdg_surface, xdg_toplevel, xdg_positioner, xdg_popup};
 
 const SIZE: Size = Size { width:64, height:32 };
-const LAYOUT: Layout = Layout { width:64,height:32,stride:256,offset:0,format:Format::Xrgb8888 };
+
 type Core = AsyncCoordinator<std::sync::Arc<fs::File>>;
 
 #[derive(Clone, Copy)]
@@ -146,7 +146,14 @@ impl State {
         let scene=self.xdg.as_mut().ok_or("missing scene")?;
         let role=scene.roles.get_mut(&d.window).ok_or("missing role")?;
         let surface=self.core.coordinator().surface(d.window).ok_or("missing canonical surface")?;
-        let size=surface.preview().buffer.map(|_|SIZE);
+        // Geometry is taken from the actual validated wire buffer, not the
+        // configure suggestion or another mutable window model.
+        let preview=surface.preview();
+        let layout=preview.buffer.map(|id| {
+            self.wire_buffers.get(&id).and_then(|wire|wire.data::<Buffer>())
+                .map(|buffer|buffer.layout).ok_or("missing imported buffer layout")
+        }).transpose()?;
+        let size=layout.map(|l|l.logical_size(preview)).transpose().map_err(|e|format!("{e:?}"))?;
         if !role.configured {
             if size.is_some(){return Err("initial commit must be empty".into());}
             let top=role.top.as_ref().ok_or("missing toplevel")?;
@@ -162,7 +169,10 @@ impl State {
         let lease=submitted.lease.ok_or("only new attachment commits supported")?;
         let mut bytes=[0u8;BYTES];
         lease.backing().read_exact_at(&mut bytes,0).map_err(|e|e.to_string())?;
-        let content=scene.budget.copy(LAYOUT,&bytes).map_err(|e|format!("{e:?}"))?;
+        let content=scene.budget.copy(layout.ok_or("missing layout")?,&bytes).map_err(|e|format!("{e:?}"))?;
+        let actual=self.core.coordinator().window(d.window).and_then(|w|w.committed()).ok_or("missing mapped size")?;
+        if Some(actual)!=size {return Err("canonical mapped size mismatch".into());}
+        if self.resize {emit(format!("GEOMETRY {} {} {} {} {}",d.ordinal,d.wire,generation,actual.width,actual.height));}
         let buffer=lease.buffer();
         scene.content.insert(d.window,(d.ordinal,content));scene.commits+=1;
         emit(format!("COMMIT {} {} {} {:?} {} {}",d.ordinal,d.wire,generation,buffer,bytes[0],BYTES));
@@ -174,6 +184,22 @@ impl State {
                 wire.release();emit(format!("RELEASE {} {} {} {:?}",d.ordinal,d.wire,object,id));
             }
             _=>return Err("unexpected canonical completion".into()),
+        }
+        // Trusted fixture policy, not a client-authorized resize request.
+        // Suggest a smaller B after the first map. Its old mapped size and
+        // content stay live until the next actual attachment commit.
+        if self.resize && d.ordinal==2 && generation==2 {
+            let role=scene.roles.get(&d.window).ok_or("missing resize role")?;
+            let top=role.top.as_ref().ok_or("missing resize toplevel")?;
+            let x=role.xdg.as_ref().ok_or("missing resize resource")?;
+            scene.serial=scene.serial.checked_add(1).ok_or("serial overflow")?;
+            self.core.configure(d.window,scene.serial,Size{width:48,height:32}).map_err(|e|format!("{e:?}"))?;
+            if self.core.coordinator().window(d.window).and_then(|w|w.committed())!=Some(SIZE) {
+                return Err("configure changed committed size".into());
+            }
+            top.configure(48,32,Vec::new());x.configure(scene.serial);
+            emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,scene.serial));
+            emit(format!("RESIZE_OFFER {} {} {} 64 48",d.ordinal,d.wire,scene.serial));
         }
         Ok(())
     }

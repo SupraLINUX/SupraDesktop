@@ -10,7 +10,8 @@ import tempfile
 import time
 
 server, client, output, *mode = sys.argv[1:]
-xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg")
+resize = len(mode)==2 and mode[0]=="resize"
+xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
 from contextlib import nullcontext
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     log = out / "server.log"
     outer = LiveOutput(mode[1], out, env) if nested else nullcontext(None)
     with outer as presenter, log.open("w") as stream:
-        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []), stdout=stream, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else []), stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
         try:
@@ -140,7 +141,11 @@ for name, count in (("a", 1), ("b", 2), ("c", 1)):
     if xdg:
         configure = re.findall(r"xdg_surface@(\d+)\.configure\((\d+)\)", trace)
         ack = re.findall(r"xdg_surface@(\d+)\.ack_configure\((\d+)\)", trace)
-        require(len(configure) == 1 and configure == ack, "wrong XDG configure/ack")
+        require(len(configure) == (2 if resize and name=="b" else 1) and configure == ack, "wrong XDG configure/ack")
+        widths=[int(w) for w in re.findall(r"xdg_toplevel@\d+\.configure\((\d+), 32,",trace)]
+        require(widths==([64,48] if resize and name=="b" else [64]), "unexpected configured geometry")
+        buffer_widths=[int(w) for w in re.findall(r"wl_shm_pool@\d+\.create_buffer\(new id wl_buffer@\d+, 0, (\d+), 32, 256, 1\)",trace)]
+        require(buffer_widths==([64,48] if resize and name=="b" else [64]*count),"unexpected buffer geometry")
         require(len(re.findall(r"wl_surface@\d+\.attach\(", trace)) == count, "wrong wire attach count")
         require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1, "wrong wire commit count")
 report = {
@@ -162,22 +167,34 @@ if xdg:
             for x in range(96):
                 value = 0
                 for left, shade in layers:
-                    if left <= x < left+64: value=shade
+                    width=48 if resize and shade==34 else 64
+                    if left <= x < left+width: value=shade
                 expected_pixels.extend((value,value,value,255))
         require((out/f"frame-{i}.rgba").read_bytes()==expected_pixels, f"wrong composed frame {i}")
     commits = [re.fullmatch(r"COMMIT (\d+) (\d+) (\d+) (\S+) (\d+) (\d+)",x) for x in lines if x.startswith("COMMIT ")]
     releases = [re.fullmatch(r"RELEASE (\d+) (\d+) (\d+) (\S+)",x) for x in lines if x.startswith("RELEASE ")]
     configs = [re.fullmatch(r"CONFIGURE (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("CONFIGURE ")]
     acks = [re.fullmatch(r"ACK (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("ACK ")]
-    require(len(configs)==len(acks)==3 and all(configs+acks), "missing canonical config")
+    require(len(configs)==len(acks)==(4 if resize else 3) and all(configs+acks), "missing canonical config")
     require([m.groups() for m in configs]==[m.groups() for m in acks], "canonical ack mismatch")
-    require([int(m[3]) for m in configs]==[1,2,3], "serial reused")
+    require([int(m[3]) for m in configs]==list(range(1,5 if resize else 4)), "serial reused")
     require(len(commits)==len(releases)==4 and all(commits+releases), "missing canonical commit/release")
     for m,rel,record,generation,frame_no in zip(commits,releases,records,[2,2,3,2],[1,2,4,5],strict=True):
         require((m[1],m[4],m[5],m[6])==(record[1],record[4],record[5],record[6]), "commit backing mismatch")
         require(int(m[3])==generation and rel.groups()==(m[1],m[2],record[3],record[4]), "release identity mismatch")
         require(lines.index(m[0])<lines.index(frames[frame_no-1][0])<lines.index(rel[0]), "release before CPU readback")
     require(lines.count("XDG_CLEAN 4 7 0")==1, "missing scene cleanup")
+    if resize:
+        geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
+                  for x in lines if x.startswith("GEOMETRY ")]
+        require(len(geometry)==4 and all(geometry),"missing canonical geometry")
+        for g,m,w in zip(geometry,commits,[64,64,48,64],strict=True):
+            require(g.groups()==(m[1],m[2],m[3],str(w),"32"),"wrong committed size")
+        offers=[x for x in lines if x.startswith("RESIZE_OFFER ")]
+        require(offers==[f"RESIZE_OFFER 2 {commits[1][2]} 3 64 48"],"wrong resize offer")
+        require(lines.index(frames[1][0])<lines.index(offers[0])<lines.index(acks[2][0])<
+                lines.index(frames[2][0])<lines.index(geometry[2][0])<lines.index(frames[3][0]),
+                "resize changed pixels before actual replacement commit")
     report.update(schema=2,surface_commit_verified=True,xdg_configure_ack_verified=True,
                   canonical_lease_release_verified=True,composed_cpu_frames=7,
                   composed_cpu_bytes=7*96*32*4,output_readback_verified=True)
@@ -186,5 +203,9 @@ if xdg:
         verify_readback(out)
         report.update(schema=3,outer_wayland_readback_verified=True,outer_frames=7,
                       outer_buffer_releases=7,physical_presentation_verified=False)
+        if resize:
+            report.update(schema=4,resize_configure_ack_verified=True,
+                          old_size_until_commit_verified=True,actual_committed_width=48,
+                          resized_outer_readback_verified=True)
 (out / "transport-report.json").write_text(json.dumps(report, sort_keys=True) + "\n")
 print(json.dumps(report, sort_keys=True))
