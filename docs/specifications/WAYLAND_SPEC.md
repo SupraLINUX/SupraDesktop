@@ -211,3 +211,5 @@ Dynamic XDG/CPU composition [48620278190](https://github.com/SupraLINUX/SupraDes
 Live dynamic XDG to private outer Wayland output/capture subgate IMPLEMENTED, CI pending. Reuses prior nested-output client and trace/pixel oracle; all prior inner gates retained. No M02 closure or GPU/physical presentation claim.
 
 Live nested output VERIFIED at 867852b ([48781468153](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48781468153)), 7 exact independent host captures and 7 callbacks/releases. New actual XDG resize/geometry subgate IMPLEMENTED pending CI. No GPU or M02 closure.
+
+Actual XDG resize PASS at 277cf04; synthetic pointer wire delivery, canonical raise/focus and retirement with exact eight-frame nested readback PASS at 9c79943 ([48787594233](https://github.com/SupraLINUX/SupraDesktop/actions/runs/48787594233)). Shared read-only scene geometry, no second focus owner. Physical/outer seat input, keyboard delivery, activation states, combined interactive resize, GPU and production protocol completeness remain open.
