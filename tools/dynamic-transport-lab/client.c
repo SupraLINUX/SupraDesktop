@@ -11,6 +11,7 @@
 static struct wl_shm *shm;
 #ifdef XDG_FIXTURE
 #include "xdg-shell-client.h"
+#include "keyboard_client.h"
 static struct wl_compositor *compositor;
 static struct xdg_wm_base *wm;
 static struct wl_surface *surface;
@@ -20,8 +21,9 @@ static int configured, released;
 static int suggested_width=64;
 static struct wl_seat *seat;
 static struct wl_pointer *pointer;
-static int has_pointer;
-static void caps(void*d,struct wl_seat*s,uint32_t c){(void)d;(void)s;has_pointer=(c&WL_SEAT_CAPABILITY_POINTER)!=0;}
+static int has_pointer,has_keyboard;
+static struct wl_keyboard *keyboard;
+static void caps(void*d,struct wl_seat*s,uint32_t c){(void)d;(void)s;has_pointer=(c&WL_SEAT_CAPABILITY_POINTER)!=0;has_keyboard=(c&WL_SEAT_CAPABILITY_KEYBOARD)!=0;}
 static const struct wl_seat_listener seat_listener={.capabilities=caps};
 static void enter(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s,wl_fixed_t x,wl_fixed_t y){
     (void)d;(void)p;(void)serial;if(s!=surface)exit(13);
@@ -123,6 +125,10 @@ int main(int argc, char **argv) {
         if(wl_display_roundtrip(display)<0||!has_pointer)return 15;
         pointer=wl_seat_get_pointer(seat);
         if(!pointer||wl_pointer_add_listener(pointer,&pointer_listener,NULL)<0)return 16;
+        if(has_keyboard){
+            keyboard=keyboard_client_bind(seat);
+            if(!keyboard||wl_display_roundtrip(display)<0)return 18;
+        }
     }
     xdg_wm_base_add_listener(wm,&wm_listener,NULL);
     surface=wl_compositor_create_surface(compositor);
@@ -155,6 +161,7 @@ int main(int argc, char **argv) {
             xdg_wm_base_destroy(wm);
             wl_compositor_destroy(compositor);
             if(pointer)wl_pointer_destroy(pointer);
+            if(keyboard)wl_keyboard_destroy(keyboard);
             if(seat)wl_seat_destroy(seat);
             if(wl_display_roundtrip(display)<0) return 11;
 #endif

@@ -78,6 +78,12 @@ impl Keyboard {
         Ok(events)
     }
 
+    /// A host protocol can deliver key and modifier events separately.
+    /// Retain the last observed modifier state until its actual update.
+    pub fn key_with_current_modifiers(&mut self,core:&impl FocusView,code:u32,pressed:bool)->Result<Vec<Event>,Error> {
+        self.key(core,code,pressed,self.modifiers)
+    }
+
     fn update_modifiers(&mut self,state:Modifiers)->Vec<Event> {
         if self.modifiers==state { return Vec::new(); }
         self.modifiers=state;

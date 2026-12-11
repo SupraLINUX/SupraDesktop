@@ -11,8 +11,9 @@ import time
 
 server, client, output, *mode = sys.argv[1:]
 resize = len(mode)==2 and mode[0]=="resize"
-host_focus = len(mode)==2 and mode[0]=="host-focus"
-focus = len(mode)==2 and mode[0] in ("focus","host-focus")
+host_keyboard = len(mode)==2 and mode[0]=="host-keyboard"
+host_focus = len(mode)==2 and mode[0] in ("host-focus","host-keyboard")
+focus = len(mode)==2 and mode[0] in ("focus","host-focus","host-keyboard")
 xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize or focus
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
@@ -41,12 +42,13 @@ def wait_marker(path, marker, process):
 with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     socket = str(Path(runtime) / "transport")
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
-    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG"):
+    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG","SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP"):
         env.pop(name, None)
     log = out / "server.log"
-    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7,host_input=host_focus) if nested else nullcontext(None)
+    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7,host_input=host_focus,host_keyboard=host_keyboard) if nested else nullcontext(None)
     with outer as presenter, log.open("w") as stream:
-        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else ["host-focus" if host_focus else "focus"] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
+        if host_keyboard: env["SUPRA_LAB_KEYMAP"]=str(out/"host.keymap")
+        proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else [mode[0]] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
         processes.append(proc)
         traces = []
         try:
@@ -55,8 +57,10 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
             def start(name, value):
                 trace = (out / f"{name}.trace").open("w")
                 traces.append(trace)
+                client_env=dict(env, WAYLAND_DEBUG="client")
+                if host_keyboard: client_env["SUPRA_LAB_CAPTURE_KEYMAP"]=str(out/f"{name}.keymap")
                 p = subprocess.Popen([client, socket, str(value)], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=trace, env=dict(env, WAYLAND_DEBUG="client"))
+                                     stdout=subprocess.PIPE, stderr=trace, env=client_env)
                 processes.append(p)
                 return p
 
@@ -90,6 +94,7 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                     forwarded_counts[event]=wanted
                 if host_focus: presenter.host_events(command,forward)
                 else: forward(command)
+                if host_keyboard: presenter.host_keys(command,forward)
                 for p in clients:
                     send(p,"p")
                     require(bool(select.select([p.stdout],[],[],8)[0]),"pointer drain timeout")
@@ -214,7 +219,10 @@ if xdg:
     require(lines.count(f"XDG_CLEAN 4 {frame_count} 0")==1, "missing scene cleanup")
     if focus:
         from focus_evidence import verify_focus
-        verify_focus(out,lines,host_focus)
+        verify_focus(out,[x for x in lines if not x.startswith("INPUT_DONE key ")],host_focus)
+        if host_keyboard:
+            from keyboard_evidence import verify_keyboard
+            verify_keyboard(out,lines)
     if resize:
         geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
                   for x in lines if x.startswith("GEOMETRY ")]
@@ -242,6 +250,10 @@ if xdg:
                 report.update(schema=6,outer_wayland_pointer_callbacks_verified=True,
                               outer_to_inner_input_forwarding_verified=True,
                               synthetic_stimulus="private-xvfb",host_pointer_events=9)
+            if host_keyboard:
+                report.update(schema=7,outer_wayland_keyboard_callbacks_verified=True,
+                              identical_host_inner_keymap_verified=True,canonical_keyboard_delivery_verified=True,
+                              host_keyboard_events=8,xdg_activated_state_verified=False)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,

@@ -1,25 +1,27 @@
 //! Disposable synthetic seat: canonical input policy, real wl_pointer events.
 use std::{collections::BTreeMap,fs::File,sync::Arc};
-use super::{State,Connection,emit};
+use super::{State,Connection,emit,keyboard::KeySeat};
 use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{Origin,Point,pointer::{Pointer,Event}}};
 use wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New,Resource,
-    backend::ClientId as WireClientId,protocol::{wl_seat,wl_pointer,wl_surface}};
+    backend::ClientId as WireClientId,protocol::{wl_seat,wl_pointer,wl_surface,wl_keyboard}};
 type Core=AsyncCoordinator<Arc<File>>;
 const OUTPUT:Size=Size{width:96,height:32};
 #[derive(Default)]
 pub(super) struct Seat {
     policy:Pointer,
+    keyboard:Option<KeySeat>,
     surfaces:BTreeMap<WindowId,(usize,wl_surface::WlSurface)>,
     pointers:BTreeMap<usize,wl_pointer::WlPointer>,
     serial:u32,sequence:usize,host:bool,host_position:Option<Point>,
 }
 impl Seat {
-    pub(super) fn new(host:bool)->Self {Self{host,..Self::default()}}
+    pub(super) fn new(host:bool,keyboard:Option<KeySeat>)->Self {Self{host,keyboard,..Self::default()}}
     pub(super) fn surface(&mut self,id:WindowId,ordinal:usize,resource:wl_surface::WlSurface){
         self.surfaces.insert(id,(ordinal,resource));
     }
     pub(super) fn retire(&mut self,id:WindowId,core:&Core){
         self.policy.retire(id);
+        if let Some(keyboard)=self.keyboard.as_mut(){keyboard.retire(id);}
         if let Some((ordinal,_))=self.surfaces.remove(&id) {
             emit(format!("SEAT_RETIRED {ordinal} {}",core.coordinator().focus().is_none()));
         }
@@ -55,10 +57,11 @@ impl Seat {
         let events=self.policy.button(core.coordinator(),OUTPUT,origins,272,pressed).map_err(|e|format!("{e:?}"))?;
         self.deliver(events)
     }
-    fn focus(&self,core:&mut Core,origins:&[Origin],p:Point)->Result<(),String>{
+    fn focus(&mut self,core:&mut Core,origins:&[Origin],p:Point)->Result<(),String>{
         let hit=core.activate_at(OUTPUT,origins,p).map_err(|e|format!("{e:?}"))?.ok_or("focus miss")?;
         if core.coordinator().focus()!=Some(hit.window){return Err("canonical focus mismatch".into());}
         emit(format!("FOCUS {}",self.surfaces.get(&hit.window).ok_or("missing focus resource")?.0));
+        if let Some(keyboard)=self.keyboard.as_mut(){keyboard.sync(core.coordinator(),&self.surfaces,&mut self.serial)?;}
         Ok(())
     }
     /// Decode actual host client callbacks passed by the trusted private
@@ -86,6 +89,9 @@ impl Seat {
         Ok(())
     }
     pub(super) fn exercise(&mut self,core:&mut Core,origins:&[Origin],command:&str)->Result<(),String>{
+        if command.starts_with("key ") {
+            return self.keyboard.as_mut().ok_or("keyboard outside fixture")?.host_event(core.coordinator(),&self.surfaces,&mut self.serial,command);
+        }
         if self.host {return self.host_event(core,origins,command);}
         let a=Point{x:8,y:8};let b=Point{x:80,y:8};
         match (self.sequence,command) {
@@ -110,14 +116,18 @@ impl Seat {
         if self.sequence!=(if self.host {9}else{3})||!self.surfaces.is_empty()||!self.pointers.is_empty(){
             return Err("incomplete seat retirement".into());
         }
+        if let Some(keyboard)=self.keyboard.as_ref(){keyboard.finish()?;}
         emit("SEAT_CLEAN".to_owned());Ok(())
     }
 }
 pub(super) fn global(handle:&DisplayHandle){handle.create_global::<State,wl_seat::WlSeat,_>(1,());}
 impl GlobalDispatch<wl_seat::WlSeat,()> for State {
-    fn bind(_: &mut Self,_:&DisplayHandle,c:&Client,new:New<wl_seat::WlSeat>,_:&(),init:&mut DataInit<'_,Self>){
+    fn bind(s: &mut Self,_:&DisplayHandle,c:&Client,new:New<wl_seat::WlSeat>,_:&(),init:&mut DataInit<'_,Self>){
         let ordinal=c.get_data::<Connection>().expect("connection").ordinal;
-        init.init(new,ordinal).capabilities(wl_seat::Capability::Pointer);
+        let seat=s.xdg.as_ref().unwrap().seat.as_ref().unwrap();
+        let mut caps=wl_seat::Capability::Pointer;
+        if seat.keyboard.is_some(){caps|=wl_seat::Capability::Keyboard;}
+        init.init(new,ordinal).capabilities(caps);
     }
 }
 impl Dispatch<wl_seat::WlSeat,usize> for State {
@@ -129,7 +139,13 @@ impl Dispatch<wl_seat::WlSeat,usize> for State {
                 if seat.pointers.contains_key(ordinal){r.post_error(0u32,"duplicate fixture pointer");}
                 else {seat.pointers.insert(*ordinal,p);}
             }
-            wl_seat::Request::GetKeyboard{id}=>{init.post_error(id,0u32,"keyboard outside fixture");}
+            wl_seat::Request::GetKeyboard{id}=>{
+                let seat=s.xdg.as_mut().unwrap().seat.as_mut().unwrap();
+                if let Some(keyboard)=seat.keyboard.as_mut(){
+                    let resource=init.init(id,*ordinal);
+                    if let Err(error)=keyboard.register(*ordinal,resource){r.post_error(0u32,error);}
+                }else{init.post_error(id,0u32,"keyboard outside fixture");}
+            }
             wl_seat::Request::GetTouch{id}=>{init.post_error(id,0u32,"touch outside fixture");}
             _=>r.post_error(0u32,"unsupported seat request"),
         }
@@ -142,6 +158,17 @@ impl Dispatch<wl_pointer::WlPointer,usize> for State {
     fn destroyed(s:&mut Self,_:WireClientId,r:&wl_pointer::WlPointer,ordinal:&usize){
         if let Some(seat)=s.xdg.as_mut().and_then(|x|x.seat.as_mut()){
             if seat.pointers.get(ordinal).is_some_and(|p|p.id()==r.id()){seat.pointers.remove(ordinal);}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard,usize> for State {
+    fn request(_: &mut Self,_:&Client,r:&wl_keyboard::WlKeyboard,_:wl_keyboard::Request,_:&usize,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
+        r.post_error(0u32,"unsupported keyboard request");
+    }
+    fn destroyed(s:&mut Self,_:WireClientId,r:&wl_keyboard::WlKeyboard,ordinal:&usize){
+        if let Some(keyboard)=s.xdg.as_mut().and_then(|x|x.seat.as_mut()).and_then(|seat|seat.keyboard.as_mut()){
+            if keyboard.resources.get(ordinal).is_some_and(|k|k.id()==r.id()){keyboard.resources.remove(ordinal);}
         }
     }
 }

@@ -51,6 +51,11 @@ class VirtualDisplay:
     def button(self,pressed):
         self._run("mousedown" if pressed else "mouseup","1")
 
+    def key(self,name,pressed):
+        if name not in ("Shift_L","a","b"):
+            raise ValueError("unsupported private keyboard stimulus")
+        self._run("keydown" if pressed else "keyup",name)
+
     def close(self):
         if self.process is not None and self.process.poll() is None:
             self.process.terminate()

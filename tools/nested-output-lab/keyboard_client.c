@@ -35,6 +35,14 @@ static void keymap(void *data,struct wl_keyboard *k,uint32_t format,int32_t fd,u
     require(xkb_state_serialize_mods(state,XKB_STATE_MODS_DEPRESSED)==1&&
             xkb_state_key_get_one_sym(state,30+8)==XKB_KEY_A,"fixture key mapping differs");
     xkb_state_unref(state);xkb_keymap_unref(map);xkb_context_unref(ctx);
+    /* Private lab only: compare the exact received keymap bytes across
+     * the two independent Wayland connections, not just its size. */
+    const char *capture=getenv("SUPRA_LAB_CAPTURE_KEYMAP");
+    if(capture){
+        FILE *f=fopen(capture,"wbx");
+        require(f!=NULL,"keymap capture");
+        require(fwrite(bytes,1,size,f)==size&&fclose(f)==0,"keymap capture write");
+    }
     require(munmap((void *)bytes,size)==0,"keymap munmap");
     keymap_ok=true;
     fprintf(stderr,"SUPRA_KEYMAP_OK %u\n",size);

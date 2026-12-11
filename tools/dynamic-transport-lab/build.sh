@@ -11,6 +11,7 @@ mkdir -p "$work/probe/src"
 cp "$lab/server.rs" "$work/probe/src/main.rs"
 cp "$lab/xdg.rs" "$work/probe/src/xdg.rs"
 cp "$lab/seat.rs" "$work/probe/src/seat.rs"
+cp "$lab/keyboard.rs" "$work/probe/src/keyboard.rs"
 cp "$lab/transport-base.lock" "$out/transport-base.lock"
 printf '%s  %s\n' 5f123617a69026325fb065de2b8d33b009ee60576decb5540865d816b3411ae0 "$out/transport-base.lock" | sha256sum --check --strict
 cp "$out/transport-base.lock" "$work/probe/Cargo.lock"
@@ -54,7 +55,7 @@ cc -std=c11 -Wall -Wextra -Werror "$lab/client.c" $(pkg-config --cflags --libs w
 xml="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$xml" "$work/xdg-shell-client.h"
 wayland-scanner private-code "$xml" "$work/xdg-shell.c"
-cc -std=c11 -Wall -Wextra -Werror -DXDG_FIXTURE -I"$work" "$lab/client.c" "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client) -o "$work/xdg-client"
+cc -std=c11 -Wall -Wextra -Werror -DXDG_FIXTURE -DSUPRA_KEYBOARD_LAB -I"$work" -Itools/nested-output-lab "$lab/client.c" "$work/xdg-shell.c" tools/nested-output-lab/keyboard_client.c $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/xdg-client"
 server="$work/probe/target/debug/supra-dynamic-transport-lab"
 python3 "$lab/run.py" "$server" "$work/client" "$out/transport"
 python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/xdg" xdg
@@ -71,3 +72,10 @@ dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-
 # Xvfb is a stimulus generator in the disposable runner, not a runtime dependency.
 dpkg-query -W xvfb xdotool >> "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-focus" host-focus "$work/outer-client"
+
+# Separate host keyboard lane; retain previous output-only client and six lanes.
+cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -DSUPRA_KEYBOARD_LAB -I"$work" \\
+    tools/nested-output-lab/client.c tools/nested-output-lab/keyboard_client.c \\
+    "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/outer-keyboard-client"
+dpkg-query -W libxkbcommon-dev >> "$out/outer-versions.txt"
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-keyboard" host-keyboard "$work/outer-keyboard-client"

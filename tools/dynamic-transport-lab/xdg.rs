@@ -24,9 +24,9 @@ pub(super) struct Scene {
     pub(super) seat:Option<Seat>,
 }
 impl Scene {
-    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool)->Self {
+    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>)->Self {
         Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
-            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus))}
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard))}
     }
     fn origins(&self,core:&Core)->Result<Vec<supra_window::input::Origin>,String> {
         core.coordinator().stacking().iter().map(|&window|{

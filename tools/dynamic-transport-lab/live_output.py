@@ -18,17 +18,19 @@ sys.path.insert(0, str(ROOT))
 
 
 class LiveOutput:
-    def __init__(self, client, out, env, frames=7, host_input=False):
+    def __init__(self, client, out, env, frames=7, host_input=False, host_keyboard=False):
         self.client, self.out = client, out
         self.env = dict(env, WAYLAND_DISPLAY="supra-optical-output")
         if frames not in (7,8): raise ValueError("unsupported frame count")
         self.frames=frames
         self.env["SUPRA_HOST_FRAME_COUNT"] = str(frames)
         for key in list(self.env):
-            if key.startswith("SUPRA_SERVER_"):
+            if key.startswith("SUPRA_SERVER_") or key in ("SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP"):
                 self.env.pop(key)
         self.weston = self.host = self.trace = None
         self.host_input=host_input
+        self.host_keyboard=host_keyboard
+        self.key_records=None
         self.virtual_display=None
         self.held=False
         self.forwarded=[]
@@ -99,10 +101,20 @@ class LiveOutput:
             if self.host_input:
                 self.env["SUPRA_SERVER_POINTER"]="1"
                 self.env["SUPRA_HOST_POINTER_BRIDGE"]="1"
+            if self.host_keyboard:
+                self.env["SUPRA_SERVER_KEYBOARD"]="1"
+                self.env["SUPRA_LAB_CAPTURE_KEYMAP"]=str(self.out/"host.keymap")
             self.trace = (self.out/"outer.trace").open("w")
             self.host = subprocess.Popen([self.client], env=dict(self.env, WAYLAND_DEBUG="client"),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self.trace, bufsize=0)
+            if self.host_keyboard:
+                deadline=time.monotonic()+10
+                while "SUPRA_KEYMAP_OK " not in (self.out/"outer.trace").read_text():
+                    if self.host.poll() is not None or time.monotonic()>=deadline:
+                        raise RuntimeError("host keymap unavailable")
+                    time.sleep(.02)
+                if not (self.out/"host.keymap").is_file(): raise ValueError("missing keymap capture")
             return self
         except BaseException:
             self.__exit__(None,None,None)
@@ -175,6 +187,30 @@ class LiveOutput:
             event=records[-1]
             forward("host "+event)
             self.forwarded.append(event)
+
+    def host_keys(self,command,forward):
+        from keyboard_evidence import steps,callback_records,initial_records
+        if not self.host_keyboard or not self.held:
+            raise ValueError("host keyboard not available")
+        if self.key_records is None:
+            self.send(b"P")
+            self.receive("PUMP")
+            self.key_records=initial_records(self.out/"outer.trace")
+        for (name,pressed),expected in steps(command):
+            self.virtual_display.key(name,pressed)
+            deadline=time.monotonic()+5
+            while True:
+                self.send(b"P")
+                self.receive("PUMP")
+                records=callback_records(self.out/"outer.trace")
+                prefix=self.key_records+expected
+                if records==prefix: break
+                if records!=prefix[:len(records)] or len(records)<len(self.key_records) or time.monotonic()>=deadline:
+                    raise ValueError(f"outer keyboard mismatch: wanted {prefix}, got {records}")
+                time.sleep(.02)
+            for event in records[len(self.key_records):]:
+                forward("key "+event)
+            self.key_records=records
 
     def finish(self):
         if self.number!=self.frames:
