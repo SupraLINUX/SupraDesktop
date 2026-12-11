@@ -51,7 +51,7 @@ class LiveOutput:
                 from virtual_display import VirtualDisplay
                 self.virtual_display=VirtualDisplay(self.out,self.env)
                 self.env=self.virtual_display.start()
-                backend=["--backend=x11-backend.so","--fullscreen"]
+                backend=["--backend=x11-backend.so"]
             self.weston = subprocess.Popen(
                 ["weston", *backend, "--use-pixman",
                  "--socket=supra-optical-output", "--width=800", "--height=600",
