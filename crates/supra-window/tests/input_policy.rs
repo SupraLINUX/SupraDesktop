@@ -223,7 +223,8 @@ fn leased_keyboard_uses_canonical_focus_across_three_client_lifetimes() {
     assert_eq!(k.sync(c.coordinator()),vec![enter(z,vec![42]),mods(z,shift)]);
     assert_eq!(k.key(c.coordinator(),42,false,normal).unwrap(),vec![key(z,42,false),mods(z,normal)]);
     c.attach(cc,1,None).unwrap();
-    c.commit(cc,1,None).unwrap();
+    let detached=c.commit(cc,1,None).unwrap();
+    assert!(detached.lease.is_none());
     assert_eq!(k.sync(c.coordinator()),vec![Event::Leave(z)]);
     assert!(k.sync(c.coordinator()).is_empty());
     c.disconnect(cc).unwrap();
