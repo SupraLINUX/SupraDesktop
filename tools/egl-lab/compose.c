@@ -44,10 +44,41 @@ static const char *fs="#version 300 es\n"
     "uvec4 raw=texelFetch(source,q,0);uint a=alpha==0?255u:raw.a;"
     "uvec4 s=uvec4(min(raw.bgr,uvec3(a)),a);"
     "result=min(s+(d*(255u-a)+127u)/255u,uvec4(255u));}";
-int main(int argc,char **argv){
-    check(argc==3,"input/output required");
-    FILE *in=fopen(argv[1],"rb");check(in!=NULL,"input");
+static uint32_t render(const char *input,const char *output,GLuint prog,const GLuint dst[2],const GLuint fbo[2]){
+    FILE *in=fopen(input,"rb");check(in!=NULL,"input");
     check(word(in)==0x314c4753u,"format");uint32_t count=word(in);check(count<=MAX_LAYERS,"layer bound");
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo[0]);const GLuint black[]={0,0,0,255};glClearBufferuiv(GL_COLOR,0,black);
+    int current=0;
+    for(uint32_t i=0;i<count;i++){
+        uint32_t ux=word(in),uy=word(in),w=word(in),h=word(in),alpha=word(in);
+        check(ux<=W&&uy<=H&&w>0&&w<=MAX_SIDE&&h>0&&h<=MAX_SIDE&&alpha<=1,"placement bound");
+        size_t bytes=(size_t)w*h*4;unsigned char *raw=malloc(bytes);check(raw!=NULL,"allocation");
+        check(fread(raw,1,bytes,in)==bytes,"short pixels");
+        glActiveTexture(GL_TEXTURE1);GLuint src=texture((int)w,(int)h,raw);free(raw);
+        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,dst[current]);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo[1-current]);
+        glUniform2i(glGetUniformLocation(prog,"origin"),(int)ux,(int)uy);
+        glUniform2i(glGetUniformLocation(prog,"extent"),(int)w,(int)h);
+        glUniform1i(glGetUniformLocation(prog,"alpha"),(int)alpha);
+        glDrawArrays(GL_TRIANGLES,0,3);check(glGetError()==GL_NO_ERROR,"draw");
+        glDeleteTextures(1,&src);check(!glIsTexture(src),"source texture still live");current=1-current;
+    }
+    check(fgetc(in)==EOF&&!ferror(in)&&fclose(in)==0,"trailing input");
+    GLsync fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);check(fence!=NULL,"fence");
+    GLenum waited=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ull);
+    check(waited==GL_ALREADY_SIGNALED||waited==GL_CONDITION_SATISFIED,"fence wait");glDeleteSync(fence);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo[current]);
+    GLuint words[W*H*4];unsigned char bytes[W*H*4];
+    glReadPixels(0,0,W,H,GL_RGBA_INTEGER,GL_UNSIGNED_INT,words);
+    check(glGetError()==GL_NO_ERROR,"readback");
+    for(size_t i=0;i<sizeof bytes;i++){check(words[i]<=255,"readback range");bytes[i]=(unsigned char)words[i];}
+    FILE *out=fopen(output,"wb");check(out!=NULL,"output");
+    check(fwrite(bytes,1,sizeof bytes,out)==sizeof bytes&&fclose(out)==0,"write");
+    fprintf(stderr,"EGL_LAB_COMPLETE %u %zu\n",count,sizeof bytes);
+    return count;
+}
+int main(int argc,char **argv){
+    check(argc>=3&&argc<=129&&(argc%2)==1,"one to 64 input/output pairs required");
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);check(d!=EGL_NO_DISPLAY,"display");
     EGLint major=0,minor=0;check(eglInitialize(d,&major,&minor),"initialize");
     check(eglBindAPI(EGL_OPENGL_ES_API),"bind API");
@@ -74,36 +105,20 @@ int main(int argc,char **argv){
         glBindFramebuffer(GL_FRAMEBUFFER,fbo[i]);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,dst[i],0);
         check(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"framebuffer");
     }
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo[0]);const GLuint black[]={0,0,0,255};glClearBufferuiv(GL_COLOR,0,black);
-    int current=0;
-    for(uint32_t i=0;i<count;i++){
-        uint32_t ux=word(in),uy=word(in),w=word(in),h=word(in),alpha=word(in);
-        check(ux<=W&&uy<=H&&w>0&&w<=MAX_SIDE&&h>0&&h<=MAX_SIDE&&alpha<=1,"placement bound");
-        size_t bytes=(size_t)w*h*4;unsigned char *raw=malloc(bytes);check(raw!=NULL,"allocation");
-        check(fread(raw,1,bytes,in)==bytes,"short pixels");
-        glActiveTexture(GL_TEXTURE1);GLuint src=texture((int)w,(int)h,raw);free(raw);
-        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,dst[current]);
-        glBindFramebuffer(GL_FRAMEBUFFER,fbo[1-current]);
-        glUniform2i(glGetUniformLocation(prog,"origin"),(int)ux,(int)uy);
-        glUniform2i(glGetUniformLocation(prog,"extent"),(int)w,(int)h);
-        glUniform1i(glGetUniformLocation(prog,"alpha"),(int)alpha);
-        glDrawArrays(GL_TRIANGLES,0,3);check(glGetError()==GL_NO_ERROR,"draw");
-        glDeleteTextures(1,&src);current=1-current;
+    const char *extensions=eglQueryString(d,EGL_EXTENSIONS);
+    check(extensions!=NULL,"EGL extensions");
+    fprintf(stderr,"EGL_LAB_EXTENSIONS %s\n",extensions);
+    unsigned frames=0,layers=0;
+    for(int i=1;i<argc;i+=2){
+        layers+=render(argv[i],argv[i+1],prog,dst,fbo);frames++;
+        check(glIsTexture(dst[0])&&glIsTexture(dst[1])&&glIsFramebuffer(fbo[0])&&glIsFramebuffer(fbo[1]),"persistent targets lost");
     }
-    check(fgetc(in)==EOF&&!ferror(in)&&fclose(in)==0,"trailing input");
-    GLsync fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);check(fence!=NULL,"fence");
-    GLenum waited=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ull);
-    check(waited==GL_ALREADY_SIGNALED||waited==GL_CONDITION_SATISFIED,"fence wait");glDeleteSync(fence);
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo[current]);
-    GLuint words[W*H*4];unsigned char bytes[W*H*4];
-    glReadPixels(0,0,W,H,GL_RGBA_INTEGER,GL_UNSIGNED_INT,words);
-    check(glGetError()==GL_NO_ERROR,"readback");
-    for(size_t i=0;i<sizeof bytes;i++){check(words[i]<=255,"readback range");bytes[i]=(unsigned char)words[i];}
-    FILE *out=fopen(argv[2],"wb");check(out!=NULL,"output");
-    check(fwrite(bytes,1,sizeof bytes,out)==sizeof bytes&&fclose(out)==0,"write");
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glBindVertexArray(0);glUseProgram(0);
     glDeleteFramebuffers(2,fbo);glDeleteTextures(2,dst);glDeleteVertexArrays(1,&vao);glDeleteProgram(prog);
+    check(!glIsFramebuffer(fbo[0])&&!glIsFramebuffer(fbo[1])&&!glIsTexture(dst[0])&&!glIsTexture(dst[1])&&
+          !glIsVertexArray(vao)&&!glIsProgram(prog),"GL objects not retired");
     check(glGetError()==GL_NO_ERROR,"cleanup");
     check(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"unbind");
     check(eglDestroySurface(d,surf)&&eglDestroyContext(d,ctx)&&eglTerminate(d),"EGL cleanup");
-    fprintf(stderr,"EGL_LAB_COMPLETE %u %zu\n",count,sizeof bytes);return 0;
+    fprintf(stderr,"EGL_LAB_CONTEXT_CLEAN %u %u %u\n",frames,layers,frames);return 0;
 }

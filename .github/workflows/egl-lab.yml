@@ -55,3 +55,28 @@ jobs:
           name: egl-dynamic-composition
           path: evidence/
           retention-days: 7
+  resource-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private API tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config
+      - name: Persistent context, actual GL objects and fence readback
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tools/egl-lab/compose.c $(pkg-config --cflags --libs egl glesv2) -o "$RUNNER_TEMP/egl-compose"
+          python3 tools/egl-lab/lifecycle.py "$RUNNER_TEMP/egl-compose" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-resource-lifecycle
+          path: evidence/
+          retention-days: 7
