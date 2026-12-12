@@ -79,3 +79,5 @@ dpkg-query -W libxkbcommon-dev >> "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-keyboard" host-keyboard "$work/outer-keyboard-client"
 
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-activation" host-activation "$work/outer-keyboard-client"
+
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-resize" host-resize "$work/outer-client"

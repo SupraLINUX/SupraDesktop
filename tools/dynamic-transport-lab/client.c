@@ -20,6 +20,8 @@ static struct xdg_toplevel *top;
 static int configured, released;
 static int state_dirty, state_active;
 static int suggested_width=64;
+static int resize_active;
+static uint32_t resize_press;
 static struct wl_seat *seat;
 static struct wl_pointer *pointer;
 static int has_pointer,has_keyboard;
@@ -37,7 +39,17 @@ static void motion(void*d,struct wl_pointer*p,uint32_t time,wl_fixed_t x,wl_fixe
     (void)d;(void)p;(void)time;fprintf(stderr,"SUPRA_POINTER M %d %d\n",wl_fixed_to_int(x),wl_fixed_to_int(y));
 }
 static void button(void*d,struct wl_pointer*p,uint32_t serial,uint32_t time,uint32_t code,uint32_t state){
-    (void)d;(void)p;(void)serial;(void)time;fprintf(stderr,"SUPRA_POINTER B %u %u\n",code,state);
+    (void)d;(void)p;(void)time;fprintf(stderr,"SUPRA_POINTER B %u %u\n",code,state);
+    if(getenv("SUPRA_LAB_INTERACTIVE")&&code==272){
+        if(state==WL_POINTER_BUTTON_STATE_PRESSED){
+            resize_press=serial;
+            xdg_toplevel_resize(top,seat,serial-1,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
+            xdg_toplevel_resize(top,seat,serial,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
+            xdg_toplevel_resize(top,seat,serial,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
+        }else{
+            xdg_toplevel_resize(top,seat,resize_press,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
+        }
+    }
 }
 static void axis(void*d,struct wl_pointer*p,uint32_t time,uint32_t a,wl_fixed_t v){
     (void)d;(void)p;(void)time;(void)a;(void)v;exit(14);
@@ -51,12 +63,25 @@ static void configure(void *d, struct xdg_surface *x, uint32_t serial) {
         fprintf(stderr,"SUPRA_ACTIVATION_CONFIG %u %d\n",serial,state_active);
         if(configured)state_dirty=1;
     }
+    if(getenv("SUPRA_LAB_INTERACTIVE")){
+        fprintf(stderr,"SUPRA_RESIZE_CONFIG %u %d %d\n",serial,suggested_width,resize_active);
+        if(configured&&!resize_active)state_dirty=1;
+    }
     configured=1;
 }
 static const struct xdg_surface_listener xs_listener={.configure=configure};
 static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {
     (void)d;(void)t;
     if((w==64||w==48)&&h==32) suggested_width=w;else exit(12);
+    if(getenv("SUPRA_LAB_INTERACTIVE")){
+        resize_active=0;
+        if(states->size%sizeof(uint32_t)!=0)exit(21);
+        uint32_t *state;
+        wl_array_for_each(state,states){
+            if(*state!=XDG_TOPLEVEL_STATE_RESIZING||resize_active)exit(21);
+            resize_active=1;
+        }
+    }
     if(getenv("SUPRA_LAB_ACTIVATION")){
         state_active=0;
         if(states->size%sizeof(uint32_t)!=0)exit(19);
@@ -171,10 +196,12 @@ int main(int argc, char **argv) {
         } else if (command == 'p') {
             if(wl_display_roundtrip(display)<0)return 17;
 #ifdef XDG_FIXTURE
+            if(getenv("SUPRA_LAB_INTERACTIVE")&&wl_display_roundtrip(display)<0)return 21;
             if(state_dirty){
                 wl_surface_commit(surface);state_dirty=0;
                 if(wl_display_roundtrip(display)<0)return 20;
-                fprintf(stderr,"SUPRA_ACTIVATION_COMMIT %d\n",state_active);
+                if(getenv("SUPRA_LAB_INTERACTIVE"))fprintf(stderr,"SUPRA_RESIZE_END_COMMIT %d\n",suggested_width);
+                else fprintf(stderr,"SUPRA_ACTIVATION_COMMIT %d\n",state_active);
             }
 #endif
             puts("PUMP");fflush(stdout);

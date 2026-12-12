@@ -1,7 +1,7 @@
 //! Disposable synthetic seat: canonical input policy, real wl_pointer events.
 use std::{collections::BTreeMap,fs::File,sync::Arc};
 use super::{State,Connection,emit,keyboard::KeySeat};
-use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{Origin,Point,pointer::{Pointer,Event}}};
+use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{Origin,Point,pointer::{Pointer,Event},resize::{Resize,Edge,Limits,Geometry}}};
 use wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New,Resource,
     backend::ClientId as WireClientId,protocol::{wl_seat,wl_pointer,wl_surface,wl_keyboard}};
 type Core=AsyncCoordinator<Arc<File>>;
@@ -10,17 +10,19 @@ const OUTPUT:Size=Size{width:96,height:32};
 pub(super) struct Seat {
     policy:Pointer,
     keyboard:Option<KeySeat>,
+    resize:Option<Resize>,
     surfaces:BTreeMap<WindowId,(usize,wl_surface::WlSurface)>,
     pointers:BTreeMap<usize,wl_pointer::WlPointer>,
     serial:u32,sequence:usize,host:bool,host_position:Option<Point>,
 }
 impl Seat {
-    pub(super) fn new(host:bool,keyboard:Option<KeySeat>)->Self {Self{host,keyboard,..Self::default()}}
+    pub(super) fn new(host:bool,keyboard:Option<KeySeat>,interactive:bool)->Self {Self{host,keyboard,resize:interactive.then(Resize::default),..Self::default()}}
     pub(super) fn surface(&mut self,id:WindowId,ordinal:usize,resource:wl_surface::WlSurface){
         self.surfaces.insert(id,(ordinal,resource));
     }
     pub(super) fn retire(&mut self,id:WindowId,core:&Core){
         self.policy.retire(id);
+        if let Some(resize)=self.resize.as_mut(){resize.retire(id);}
         if let Some(keyboard)=self.keyboard.as_mut(){keyboard.retire(id);}
         if let Some((ordinal,_))=self.surfaces.remove(&id) {
             emit(format!("SEAT_RETIRED {ordinal} {}",core.coordinator().focus().is_none()));
@@ -44,6 +46,11 @@ impl Seat {
                 Event::Button{code,pressed,..}=>{
                     pointer.button(n,n,code,if pressed{wl_pointer::ButtonState::Pressed}else{wl_pointer::ButtonState::Released});
                     emit(format!("POINTER {ordinal} B {code} {}",u8::from(pressed)));
+                    if pressed && self.policy.grab_press().is_some_and(|p|p.window==window&&p.code==code){
+                        if let Some(resize)=self.resize.as_mut(){
+                            resize.record_press(&self.policy,window,code,n).map_err(|e|format!("{e:?}"))?;
+                        }
+                    }
                 }
             }
         }
@@ -64,11 +71,25 @@ impl Seat {
         if let Some(keyboard)=self.keyboard.as_mut(){keyboard.sync(core.coordinator(),&self.surfaces,&mut self.serial)?;}
         Ok(())
     }
+    pub(super) fn request_resize(&mut self,core:&Core,origins:&[Origin],window:WindowId,serial:u32)->bool{
+        let Some(resize)=self.resize.as_mut() else{return false};
+        let Some(origin)=origins.iter().find(|o|o.window==window) else{return false};
+        resize.begin(&self.policy,core.coordinator(),window,serial,origin.position,Edge::Right,
+            Limits{min:Size{width:16,height:32},max:Size{width:64,height:32}}).is_ok()
+    }
+    pub(super) fn resize_end(&mut self,core:&Core)->Option<WindowId>{
+        self.resize.as_mut()?.sync(&self.policy,core.coordinator())
+    }
+    pub(super) fn resize_suggestion(&self,core:&Core)->Result<Option<(WindowId,Geometry)>,String>{
+        let Some(resize)=self.resize.as_ref() else{return Ok(None)};
+        let Some(window)=resize.active_window() else{return Ok(None)};
+        Ok(resize.suggestion(&self.policy,core.coordinator()).map_err(|e|format!("{e:?}"))?.map(|g|(window,g)))
+    }
     /// Decode actual host client callbacks passed by the trusted private
     /// runner. Never expose this channel as a client protocol global.
     fn host_event(&mut self,core:&mut Core,origins:&[Origin],command:&str)->Result<(),String>{
         let fields=command.split_ascii_whitespace().collect::<Vec<_>>();
-        if self.sequence>=9 {return Err("too many host fixture events".into());}
+        if self.sequence>=if self.resize.is_some(){10}else{9} {return Err("too many host fixture events".into());}
         match fields.as_slice() {
             ["host",kind @ ("E"|"M"),x,y]=>{
                 let p=Point{x:x.parse().map_err(|_|"invalid host x")?,y:y.parse().map_err(|_|"invalid host y")?};
@@ -113,10 +134,11 @@ impl Seat {
         self.sequence+=1;Ok(())
     }
     pub(super) fn finish(&self)->Result<(),String>{
-        if self.sequence!=(if self.host {9}else{3})||!self.surfaces.is_empty()||!self.pointers.is_empty(){
+        if self.sequence!=(if self.resize.is_some(){10}else if self.host {9}else{3})||!self.surfaces.is_empty()||!self.pointers.is_empty(){
             return Err("incomplete seat retirement".into());
         }
         if let Some(keyboard)=self.keyboard.as_ref(){keyboard.finish()?;}
+        if self.resize.as_ref().is_some_and(|r|r.active_window().is_some()){return Err("live resize at cleanup".into());}
         emit("SEAT_CLEAN".to_owned());Ok(())
     }
 }

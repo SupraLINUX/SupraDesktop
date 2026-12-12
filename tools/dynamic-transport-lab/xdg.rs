@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::FileExt, path::PathBuf, sync:
 use supra_window::{WindowId, Size, async_commit::AsyncCoordinator, buffers::Completion,
     cpu_content::{Content, CopyBudget, Snapshot}};
 use supra_render_cpu::{Frame, Placed};
-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     backend::ClientId as WireClientId, protocol::{wl_compositor, wl_surface, wl_region}};
 use wayland_protocols::xdg::shell::server::{xdg_wm_base, xdg_surface, xdg_toplevel, xdg_positioner, xdg_popup};
 
@@ -16,18 +16,19 @@ type Core = AsyncCoordinator<std::sync::Arc<fs::File>>;
 struct Surface { ordinal:usize, window:WindowId, wire:u32 }
 type SurfaceData=Mutex<Option<Surface>>;
 #[derive(Default)]
-struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgToplevel>, configured:bool, activation:Option<(u32,bool)>, activation_ack:bool, attachment_pending:bool }
+struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgToplevel>, configured:bool, activation:Option<(u32,bool)>, activation_ack:bool, attachment_pending:bool, resize_pending:Option<(u32,Size,bool)>, resize_ack:bool }
 
 pub(super) struct Scene {
     roles:BTreeMap<WindowId,Role>, content:BTreeMap<WindowId,(usize,Content)>,
     budget:CopyBudget, frame:Frame, out:PathBuf, frames:usize, commits:usize, serial:u32,
     pub(super) seat:Option<Seat>,
     activation:bool, activation_commits:usize,
+    interactive:bool, resize_commits:usize, resize_end_commits:usize,
 }
 impl Scene {
-    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>,activation:bool)->Self {
+    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>,activation:bool,interactive:bool)->Self {
         Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
-            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard)),activation,activation_commits:0}
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard,interactive)),activation,activation_commits:0,interactive,resize_commits:0,resize_end_commits:0}
     }
     fn origins(&self,core:&Core)->Result<Vec<supra_window::input::Origin>,String> {
         core.coordinator().stacking().iter().map(|&window|{
@@ -45,6 +46,21 @@ impl Scene {
         if self.activation && old_focus!=new_focus {
             if let Some(id)=old_focus {self.offer_activation(core,id,false)?;}
             if let Some(id)=new_focus {self.offer_activation(core,id,true)?;}
+        }
+        if self.interactive {
+            let seat=self.seat.as_mut().ok_or("missing resize seat")?;
+            let ended=seat.resize_end(core);
+            let suggestion=if command.starts_with("host M "){seat.resize_suggestion(core)?}else{None};
+            if let Some(id)=ended{
+                let size=core.coordinator().window(id).and_then(|w|w.committed()).ok_or("ended resize window not mapped")?;
+                self.offer_resize(core,id,size,false)?;
+            }else if let Some((id,geometry))=suggestion{
+                let origin=origins.iter().find(|o|o.window==id).ok_or("missing resize origin")?;
+                if origin.position!=geometry.origin{return Err("right edge moved fixed origin".into());}
+                if core.coordinator().window(id).and_then(|w|w.committed())!=Some(geometry.size){
+                    self.offer_resize(core,id,geometry.size,true)?;
+                }
+            }
         }
         if core.coordinator().stacking()!=before.as_slice(){self.render(core)?;}
         emit(format!("INPUT_DONE {command}"));Ok(())
@@ -68,6 +84,29 @@ impl Scene {
         emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,self.serial));
         emit(format!("ACTIVATE_OFFER {} {} {}",d.ordinal,self.serial,u8::from(active)));
         Ok(())
+    }
+    fn offer_resize(&mut self,core:&mut Core,id:WindowId,size:Size,resizing:bool)->Result<(),String>{
+        let role=self.roles.get_mut(&id).ok_or("missing resize role")?;
+        if role.resize_pending.is_some(){return Err("fixture requires prior resize commit".into());}
+        let top=role.top.as_ref().ok_or("missing resize toplevel")?;
+        let x=role.xdg.as_ref().ok_or("missing resize surface")?;
+        if !top.is_alive()||!x.is_alive(){return Err("dead resize target".into());}
+        let d=top.data::<Surface>().ok_or("missing resize identity")?;
+        let old=core.coordinator().window(id).and_then(|w|w.committed()).ok_or("missing mapped resize geometry")?;
+        self.serial=self.serial.checked_add(1).ok_or("serial overflow")?;
+        core.configure(id,self.serial,size).map_err(|e|format!("{e:?}"))?;
+        if core.coordinator().window(id).and_then(|w|w.committed())!=Some(old){return Err("resize offer changed committed geometry".into());}
+        let states=if resizing {(xdg_toplevel::State::Resizing as u32).to_ne_bytes().to_vec()}else{Vec::new()};
+        top.configure(size.width as i32,size.height as i32,states);
+        x.configure(self.serial);
+        role.resize_pending=Some((self.serial,size,resizing));role.resize_ack=false;
+        emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,self.serial));
+        emit(format!("INTERACTIVE_OFFER {} {} {} {} {}",d.ordinal,self.serial,old.width,size.width,u8::from(resizing)));
+        Ok(())
+    }
+    fn request_resize(&mut self,core:&Core,d:Surface,serial:u32)->bool{
+        let Ok(origins)=self.origins(core) else{return false};
+        self.seat.as_mut().is_some_and(|seat|seat.request_resize(core,&origins,d.window,serial))
     }
     fn render(&mut self,core:&Core)->Result<(),String> {
         let mut placements=Vec::new();
@@ -98,6 +137,7 @@ impl Scene {
     pub(super) fn finish(&self)->Result<(),String> {
         let frames=if self.activation{9}else if self.seat.is_some(){8}else{7};
         if self.activation && self.activation_commits!=4{return Err("missing activation state commits".into());}
+        if self.interactive && (self.resize_commits,self.resize_end_commits)!=(1,1){return Err("missing interactive resize commits".into());}
         if let Some(seat)=self.seat.as_ref(){seat.finish()?;}
         if self.commits!=4 || self.frames!=frames || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
             return Err(format!("unexpected XDG final state: commits={} frames={} roles={} bytes={}",self.commits,self.frames,self.roles.len(),self.budget.used()));
@@ -178,6 +218,7 @@ impl Dispatch<xdg_surface::XdgSurface,Option<Surface>> for State {
                 else{
                     let role=s.xdg.as_mut().unwrap().roles.get_mut(&d.window).unwrap();
                     if role.activation.is_some_and(|(expected,_)|expected==serial){role.activation_ack=true;}
+                    if role.resize_pending.is_some_and(|(expected,_,_)|expected==serial){role.resize_ack=true;}
                     emit(format!("ACK {} {} {}",d.ordinal,d.wire,serial));
                 }
             }
@@ -188,9 +229,20 @@ impl Dispatch<xdg_surface::XdgSurface,Option<Surface>> for State {
     }
 }
 impl Dispatch<xdg_toplevel::XdgToplevel,Surface> for State {
-    fn request(_: &mut Self,_:&Client,r:&xdg_toplevel::XdgToplevel,req:xdg_toplevel::Request,_:&Surface,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
+    fn request(s:&mut Self,c:&Client,r:&xdg_toplevel::XdgToplevel,req:xdg_toplevel::Request,d:&Surface,_:&DisplayHandle,_:&mut DataInit<'_,Self>){
         match req {
             xdg_toplevel::Request::Destroy|xdg_toplevel::Request::SetTitle{..}|xdg_toplevel::Request::SetAppId{..}=>{},
+            xdg_toplevel::Request::Resize{seat,serial,edges} if s.interactive=>{
+                let valid_seat=seat.is_alive()&&seat.data::<usize>()==Some(&d.ordinal)&&
+                    c.get_data::<Connection>().is_some_and(|conn|conn.ordinal==d.ordinal);
+                if let WEnum::Unknown(_) = edges {
+                    r.post_error(xdg_toplevel::Error::InvalidResizeEdge,"invalid resize edge");
+                    return;
+                }
+                let accepted=valid_seat&&edges==WEnum::Value(xdg_toplevel::ResizeEdge::Right)&&
+                    s.xdg.as_mut().unwrap().request_resize(&s.core,*d,serial);
+                emit(format!("INTERACTIVE_REQUEST {} {} {}",d.ordinal,serial,u8::from(accepted)));
+            }
             _=>r.post_error(0u32,"unsupported toplevel request"),
         }
     }
@@ -204,8 +256,11 @@ impl State {
         // This fixture accepts a state-only commit only for an explicitly
         // acknowledged activation configure. Preserve current retained CPU
         // content and geometry without importing or releasing the buffer.
-        if let Some((serial,active))=role.activation {
-            if !role.activation_ack||role.attachment_pending||surface.preview()!=surface.current() {
+        let state_only=role.activation.map(|(serial,active)|(serial,active,false)).or_else(||
+            role.resize_pending.filter(|(_,_,resizing)|!*resizing).map(|(serial,_,_)|(serial,false,true)));
+        if let Some((serial,active,resize_end))=state_only {
+            let ack=if resize_end{role.resize_ack}else{role.activation_ack};
+            if !ack||role.attachment_pending||surface.preview()!=surface.current() {
                 return Err("activation commit requires acknowledged unchanged attachment".into());
             }
             let size=self.core.coordinator().window(d.window).and_then(|w|w.committed()).ok_or("missing mapped size")?;
@@ -220,8 +275,14 @@ impl State {
                 self.core.active_uses()!=uses||self.core.retained_buffers()!=retained {
                 return Err("activation changed content, geometry or lease ownership".into());
             }
-            role.activation=None;role.activation_ack=false;scene.activation_commits+=1;
-            emit(format!("ACTIVATE_COMMIT {} {} {} {} {} {}",d.ordinal,serial,u8::from(active),after.generation(),size.width,size.height));
+            if resize_end{
+                if role.resize_pending.map(|(_,size,_)|size)!=Some(size){return Err("resize end geometry mismatch".into());}
+                role.resize_pending=None;role.resize_ack=false;scene.resize_end_commits+=1;
+                emit(format!("INTERACTIVE_COMMIT {} {} 0 {} {} {}",d.ordinal,serial,after.generation(),size.width,size.height));
+            }else{
+                role.activation=None;role.activation_ack=false;scene.activation_commits+=1;
+                emit(format!("ACTIVATE_COMMIT {} {} {} {} {} {}",d.ordinal,serial,u8::from(active),after.generation(),size.width,size.height));
+            }
             return Ok(());
         }
         // Geometry is taken from the actual validated wire buffer, not the
@@ -243,6 +304,10 @@ impl State {
             top.configure(64,32,Vec::new());x.configure(scene.serial);role.configured=true;
             emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,scene.serial));return Ok(());
         }
+        let resizing=role.resize_pending;
+        if let Some((_,wanted,true))=resizing {
+            if !role.resize_ack||!role.attachment_pending||size!=Some(wanted){return Err("resize buffer does not match acknowledged suggestion".into());}
+        }
         let submitted=self.core.commit(conn,d.wire,size).map_err(|e|format!("{e:?}"))?;
         role.attachment_pending=false;
         let generation=submitted.committed.surface.generation;
@@ -252,7 +317,11 @@ impl State {
         let content=scene.budget.copy(layout.ok_or("missing layout")?,&bytes).map_err(|e|format!("{e:?}"))?;
         let actual=self.core.coordinator().window(d.window).and_then(|w|w.committed()).ok_or("missing mapped size")?;
         if Some(actual)!=size {return Err("canonical mapped size mismatch".into());}
-        if self.resize {emit(format!("GEOMETRY {} {} {} {} {}",d.ordinal,d.wire,generation,actual.width,actual.height));}
+        if self.resize||self.interactive {emit(format!("GEOMETRY {} {} {} {} {}",d.ordinal,d.wire,generation,actual.width,actual.height));}
+        if let Some((serial,_,true))=resizing{
+            role.resize_pending=None;role.resize_ack=false;scene.resize_commits+=1;
+            emit(format!("INTERACTIVE_COMMIT {} {} 1 {} {} {}",d.ordinal,serial,generation,actual.width,actual.height));
+        }
         let buffer=lease.buffer();
         scene.content.insert(d.window,(d.ordinal,content));scene.commits+=1;
         emit(format!("COMMIT {} {} {} {:?} {} {}",d.ordinal,d.wire,generation,buffer,bytes[0],BYTES));

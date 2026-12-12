@@ -11,10 +11,11 @@ import time
 
 server, client, output, *mode = sys.argv[1:]
 resize = len(mode)==2 and mode[0]=="resize"
+interactive = len(mode)==2 and mode[0]=="host-resize"
 activation = len(mode)==2 and mode[0]=="host-activation"
 host_keyboard = len(mode)==2 and mode[0] in ("host-keyboard","host-activation")
-host_focus = len(mode)==2 and mode[0] in ("host-focus","host-keyboard","host-activation")
-focus = len(mode)==2 and mode[0] in ("focus","host-focus","host-keyboard","host-activation")
+host_focus = len(mode)==2 and mode[0] in ("host-focus","host-keyboard","host-activation","host-resize")
+focus = len(mode)==2 and mode[0] in ("focus","host-focus","host-keyboard","host-activation","host-resize")
 xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize or focus
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
@@ -43,7 +44,7 @@ def wait_marker(path, marker, process):
 with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     socket = str(Path(runtime) / "transport")
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
-    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG","SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP","SUPRA_LAB_ACTIVATION"):
+    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG","SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP","SUPRA_LAB_ACTIVATION","SUPRA_LAB_INTERACTIVE"):
         env.pop(name, None)
     log = out / "server.log"
     outer = LiveOutput(mode[1], out, env, frames=9 if activation else 8 if focus else 7,host_input=host_focus,host_keyboard=host_keyboard) if nested else nullcontext(None)
@@ -61,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                 client_env=dict(env, WAYLAND_DEBUG="client")
                 if host_keyboard: client_env["SUPRA_LAB_CAPTURE_KEYMAP"]=str(out/f"{name}.keymap")
                 if activation: client_env["SUPRA_LAB_ACTIVATION"]="1"
+                if interactive and name=="b": client_env["SUPRA_LAB_INTERACTIVE"]="1"
                 p = subprocess.Popen([client, socket, str(value)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=trace, env=client_env)
                 processes.append(p)
@@ -120,10 +122,14 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
             wait_marker(log, "DISCONNECT 1 ", proc)
             require(b.poll() is None, "B died with A")
             present(5 if activation else 4 if focus else 3)
-            if focus and not activation: exercise("focus-b",b)
+            if interactive:
+                exercise("begin-resize",b)
+                exercise("drag-resize",b)
+            elif focus and not activation: exercise("focus-b",b)
             send(b, "n")
             wb2 = ready(b, 34)
             present(6 if activation else 5 if focus else 4)
+            if interactive: exercise("end-resize",b)
             c = start("c", 51)
             wc = ready(c, 51)
             present(7 if activation else 6 if focus else 5)
@@ -178,13 +184,13 @@ for name, count in (("a", 1), ("b", 2), ("c", 1)):
     if xdg:
         configure = re.findall(r"xdg_surface@(\d+)\.configure\((\d+)\)", trace)
         ack = re.findall(r"xdg_surface@(\d+)\.ack_configure\((\d+)\)", trace)
-        require(len(configure) == ({"a":3,"b":2,"c":2}[name] if activation else 2 if resize and name=="b" else 1) and configure == ack, "wrong XDG configure/ack")
+        require(len(configure) == ({"a":3,"b":2,"c":2}[name] if activation else 3 if interactive and name=="b" else 2 if resize and name=="b" else 1) and configure == ack, "wrong XDG configure/ack")
         widths=[int(w) for w in re.findall(r"xdg_toplevel@\d+\.configure\((\d+), 32,",trace)]
-        require(widths==([64]*({"a":3,"b":2,"c":2}[name]) if activation else [64,48] if resize and name=="b" else [64]), "unexpected configured geometry")
+        require(widths==([64]*({"a":3,"b":2,"c":2}[name]) if activation else [64,48,48] if interactive and name=="b" else [64,48] if resize and name=="b" else [64]), "unexpected configured geometry")
         buffer_widths=[int(w) for w in re.findall(r"wl_shm_pool@\d+\.create_buffer\(new id wl_buffer@\d+, 0, (\d+), 32, 256, 1\)",trace)]
-        require(buffer_widths==([64,48] if resize and name=="b" else [64]*count),"unexpected buffer geometry")
+        require(buffer_widths==([64,48] if (resize or interactive) and name=="b" else [64]*count),"unexpected buffer geometry")
         require(len(re.findall(r"wl_surface@\d+\.attach\(", trace)) == count, "wrong wire attach count")
-        require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1+({"a":2,"b":1,"c":1}[name] if activation else 0), "wrong wire commit count")
+        require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1+({"a":2,"b":1,"c":1}[name] if activation else 1 if interactive and name=="b" else 0), "wrong wire commit count")
 report = {
     "schema": 1, "dynamic_connections": 3, "simultaneous_connections": 2,
     "distinct_canonical_buffers": 4, "bytes_read_from_received_descriptors": 32768,
@@ -207,7 +213,7 @@ if xdg:
             for x in range(96):
                 value = 0
                 for left, shade in layers:
-                    width=48 if resize and shade==34 else 64
+                    width=48 if (resize or interactive) and shade==34 else 64
                     if left <= x < left+width: value=shade
                 expected_pixels.extend((value,value,value,255))
         require((out/f"frame-{i}.rgba").read_bytes()==expected_pixels, f"wrong composed frame {i}")
@@ -215,9 +221,9 @@ if xdg:
     releases = [re.fullmatch(r"RELEASE (\d+) (\d+) (\d+) (\S+)",x) for x in lines if x.startswith("RELEASE ")]
     configs = [re.fullmatch(r"CONFIGURE (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("CONFIGURE ")]
     acks = [re.fullmatch(r"ACK (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("ACK ")]
-    require(len(configs)==len(acks)==(7 if activation else 4 if resize else 3) and all(configs+acks), "missing canonical config")
+    require(len(configs)==len(acks)==(7 if activation else 5 if interactive else 4 if resize else 3) and all(configs+acks), "missing canonical config")
     require([m.groups() for m in configs]==[m.groups() for m in acks], "canonical ack mismatch")
-    require([int(m[3]) for m in configs]==list(range(1,8 if activation else 5 if resize else 4)), "serial reused")
+    require([int(m[3]) for m in configs]==list(range(1,8 if activation else 6 if interactive else 5 if resize else 4)), "serial reused")
     require(len(commits)==len(releases)==4 and all(commits+releases), "missing canonical commit/release")
     for m,rel,record,generation,frame_no in zip(commits,releases,records,([2,2,4,2] if activation else [2,2,3,2]),([1,2,6,7] if activation else [1,2,5,6] if focus else [1,2,4,5]),strict=True):
         require((m[1],m[4],m[5],m[6])==(record[1],record[4],record[5],record[6]), "commit backing mismatch")
@@ -226,13 +232,16 @@ if xdg:
     require(lines.count(f"XDG_CLEAN 4 {frame_count} 0")==1, "missing scene cleanup")
     if focus:
         from focus_evidence import verify_focus
-        verify_focus(out,[x for x in lines if not x.startswith("INPUT_DONE key ")],host_focus,activation)
+        verify_focus(out,[x for x in lines if not x.startswith("INPUT_DONE key ")],host_focus,activation,interactive)
         if host_keyboard:
             from keyboard_evidence import verify_keyboard
             verify_keyboard(out,lines,activation)
         if activation:
             from activation_evidence import verify_activation
             verify_activation(out,lines)
+    if interactive:
+        from interactive_evidence import verify_interactive
+        verify_interactive(out,lines)
     if resize:
         geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
                   for x in lines if x.startswith("GEOMETRY ")]
@@ -259,7 +268,7 @@ if xdg:
             if host_focus:
                 report.update(schema=6,outer_wayland_pointer_callbacks_verified=True,
                               outer_to_inner_input_forwarding_verified=True,
-                              synthetic_stimulus="private-xvfb",host_pointer_events=9)
+                              synthetic_stimulus="private-xvfb",host_pointer_events=10 if interactive else 9)
             if host_keyboard:
                 report.update(schema=7,outer_wayland_keyboard_callbacks_verified=True,
                               identical_host_inner_keymap_verified=True,canonical_keyboard_delivery_verified=True,
@@ -267,6 +276,10 @@ if xdg:
             if activation:
                 report.update(schema=8,xdg_activated_state_verified=True,live_focus_transfer_verified=True,
                               activation_state_commits=4,activation_no_new_buffer_verified=True)
+        if interactive:
+            report.update(schema=9,interactive_right_edge_resize_verified=True,
+                          actual_committed_width=48,old_size_until_commit_verified=True,
+                          invalid_and_reused_serials_rejected=True,resize_end_state_commit_verified=True)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,

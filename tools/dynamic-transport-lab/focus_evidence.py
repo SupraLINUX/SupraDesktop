@@ -1,7 +1,7 @@
 """Independent synthetic input oracle; client callbacks and server trace."""
 import re
 
-def verify_focus(out,lines,host=False,activation=False):
+def verify_focus(out,lines,host=False,activation=False,interactive=False):
     expected={
         "a":["E 8 8","B 272 1","M 80 8","B 272 0","L"],
         "b":["E 48 8","B 272 1","B 272 0"],
@@ -9,6 +9,9 @@ def verify_focus(out,lines,host=False,activation=False):
     }
     global_order=["1 E 8 8","1 B 272 1","1 M 80 8","1 B 272 0","1 L",
                   "2 E 48 8","2 B 272 1","2 B 272 0","3 E 8 8","3 B 272 1","3 B 272 0"]
+    if interactive:
+        expected["b"].insert(2,"M 32 8")
+        global_order.insert(global_order.index("2 B 272 0"),"2 M 32 8")
     if [x.removeprefix("POINTER ") for x in lines if x.startswith("POINTER ")]!=global_order:
         raise ValueError("unexpected pointer delivery order")
     for ordinal,(name,wanted) in enumerate(expected.items(),1):
@@ -20,7 +23,7 @@ def verify_focus(out,lines,host=False,activation=False):
             raise ValueError(f"client {name}: unexpected actual wire events {actual} {wire}")
     if host:
         from host_input import verify_host
-        input_done=verify_host(out,lines)
+        input_done=verify_host(out,lines,interactive)
         # First group contains four host events; identify its last release
         # by its position in the ordered input completion sequence.
         first_group_end=[i for i,x in enumerate(lines) if x.startswith("INPUT_DONE ")][3]
