@@ -1,7 +1,7 @@
 """Independent synthetic input oracle; client callbacks and server trace."""
 import re
 
-def verify_focus(out,lines,host=False):
+def verify_focus(out,lines,host=False,activation=False):
     expected={
         "a":["E 8 8","B 272 1","M 80 8","B 272 0","L"],
         "b":["E 48 8","B 272 1","B 272 0"],
@@ -28,14 +28,18 @@ def verify_focus(out,lines,host=False):
         input_done=["INPUT_DONE raise-a","INPUT_DONE focus-b","INPUT_DONE focus-c"]
         first_group_end=lines.index(input_done[0])
     for prefix,wanted in (("FOCUS ",["FOCUS 1","FOCUS 2","FOCUS 3"]),
-                          ("SEAT_RETIRED ",["SEAT_RETIRED 1 true","SEAT_RETIRED 2 true","SEAT_RETIRED 3 true"]),
+                          ("SEAT_RETIRED ",["SEAT_RETIRED 1 false" if activation else "SEAT_RETIRED 1 true","SEAT_RETIRED 2 true","SEAT_RETIRED 3 true"]),
                           ("INPUT_DONE ",input_done)):
         if [x for x in lines if x.startswith(prefix)]!=wanted:
             raise ValueError("invalid canonical focus or retirement")
     order=["FRAME 2 frame-2.rgba","FOCUS 1","FRAME 3 frame-3.rgba",
            "SEAT_RETIRED 1 true","FOCUS 2",
            "SEAT_RETIRED 2 true","FOCUS 3","SEAT_RETIRED 3 true","SEAT_CLEAN"]
-    if not lines.index("FRAME 3 frame-3.rgba")<first_group_end<lines.index("SEAT_RETIRED 1 true"):
+    if activation:
+        order=["FRAME 2 frame-2.rgba","FOCUS 1","FRAME 3 frame-3.rgba","FOCUS 2",
+               "FRAME 4 frame-4.rgba","SEAT_RETIRED 1 false","SEAT_RETIRED 2 true",
+               "FOCUS 3","SEAT_RETIRED 3 true","SEAT_CLEAN"]
+    if not lines.index("FRAME 3 frame-3.rgba")<first_group_end<lines.index("SEAT_RETIRED 1 false" if activation else "SEAT_RETIRED 1 true"):
         raise ValueError("raise group completion out of order")
     if sorted(lines.index(x) for x in order)!=[lines.index(x) for x in order]:
         raise ValueError("focus lifecycle out of order")

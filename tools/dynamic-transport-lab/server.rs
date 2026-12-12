@@ -182,10 +182,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => (false,false,false),
         Some("resize") if output.is_some() => (true,false,false),
         Some("focus") if output.is_some() => (false,true,false),
-        Some("host-focus"|"host-keyboard") if output.is_some() => (false,true,true),
+        Some("host-focus"|"host-keyboard"|"host-activation") if output.is_some() => (false,true,true),
         _ => return Err("invalid lab mode".into()),
     };
-    let keyboard=if std::env::args().nth(3).as_deref()==Some("host-keyboard") {
+    let activation=std::env::args().nth(3).as_deref()==Some("host-activation");
+    let keyboard=if activation||std::env::args().nth(3).as_deref()==Some("host-keyboard") {
         let path=std::env::var_os("SUPRA_LAB_KEYMAP").ok_or("private keymap required")?;
         Some(keyboard::KeySeat::new(Path::new(&path))?)
     }else{None};
@@ -208,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if focus {seat::global(&handle);}
     let mut state = State {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0, resize,
-        xdg: output.map(|p| xdg::Scene::new(p.into(),focus,host_focus,keyboard)), wire_buffers: BTreeMap::new(),
+        xdg: output.map(|p| xdg::Scene::new(p.into(),focus,host_focus,keyboard,activation)), wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });
     emit("READY".to_owned());

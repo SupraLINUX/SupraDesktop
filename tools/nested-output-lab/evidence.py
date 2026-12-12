@@ -9,7 +9,7 @@ EVENT = re.compile(r"\b([a-z_0-9]+)[#@](\d+)\.([a-z_0-9]+)\((.*)\)")
 
 
 def verify_trace(trace, expected_frames=2, width=160, height=96):
-    if (expected_frames, width, height) not in ((2,160,96),(4,160,96),(7,96,32),(8,96,32)):
+    if (expected_frames, width, height) not in ((2,160,96),(4,160,96),(7,96,32),(8,96,32),(9,96,32)):
         raise ValueError("Unsupported lab frame count")
     # IDs are reusable across object lifetimes. Track live callback purpose,
     # not membership in a historical set; delete_id can precede done in a

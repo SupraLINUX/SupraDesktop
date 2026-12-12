@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 #ifdef SUPRA_DYNAMIC_OUTPUT
-enum { WIDTH = 96, HEIGHT = 32, MAX_HOST_FRAMES = 8, BYTES = WIDTH * HEIGHT * 4 };
+enum { WIDTH = 96, HEIGHT = 32, MAX_HOST_FRAMES = 9, BYTES = WIDTH * HEIGHT * 4 };
 #else
 enum { WIDTH = 160, HEIGHT = 96, MAX_HOST_FRAMES = 4, BYTES = WIDTH * HEIGHT * 4 };
 #endif
@@ -273,8 +273,8 @@ int main(void) {
     struct image images[MAX_HOST_FRAMES] = {0};
     const char *count = getenv("SUPRA_HOST_FRAME_COUNT");
 #ifdef SUPRA_DYNAMIC_OUTPUT
-    check(count && (!strcmp(count,"7")||!strcmp(count,"8")), "Invalid dynamic output frame count");
-    const unsigned frames = !strcmp(count,"8")?8u:7u;
+    check(count && (!strcmp(count,"7")||!strcmp(count,"8")||!strcmp(count,"9")), "Invalid dynamic output frame count");
+    const unsigned frames = !strcmp(count,"9")?9u:!strcmp(count,"8")?8u:7u;
 #else
     check(!count || !strcmp(count,"2") || !strcmp(count,"4"), "Invalid lab frame count");
     const unsigned frames = count && !strcmp(count,"4") ? 4u : 2u;

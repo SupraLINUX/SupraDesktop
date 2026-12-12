@@ -16,17 +16,18 @@ type Core = AsyncCoordinator<std::sync::Arc<fs::File>>;
 struct Surface { ordinal:usize, window:WindowId, wire:u32 }
 type SurfaceData=Mutex<Option<Surface>>;
 #[derive(Default)]
-struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgToplevel>, configured:bool }
+struct Role { xdg:Option<xdg_surface::XdgSurface>, top:Option<xdg_toplevel::XdgToplevel>, configured:bool, activation:Option<(u32,bool)>, activation_ack:bool, attachment_pending:bool }
 
 pub(super) struct Scene {
     roles:BTreeMap<WindowId,Role>, content:BTreeMap<WindowId,(usize,Content)>,
     budget:CopyBudget, frame:Frame, out:PathBuf, frames:usize, commits:usize, serial:u32,
     pub(super) seat:Option<Seat>,
+    activation:bool, activation_commits:usize,
 }
 impl Scene {
-    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>)->Self {
+    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>,activation:bool)->Self {
         Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
-            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard))}
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard)),activation,activation_commits:0}
     }
     fn origins(&self,core:&Core)->Result<Vec<supra_window::input::Origin>,String> {
         core.coordinator().stacking().iter().map(|&window|{
@@ -38,9 +39,35 @@ impl Scene {
     pub(super) fn input(&mut self,core:&mut Core,command:&str)->Result<(),String> {
         let origins=self.origins(core)?;
         let before=core.coordinator().stacking().to_vec();
+        let old_focus=core.coordinator().focus();
         self.seat.as_mut().ok_or("no lab seat")?.exercise(core,&origins,command)?;
+        let new_focus=core.coordinator().focus();
+        if self.activation && old_focus!=new_focus {
+            if let Some(id)=old_focus {self.offer_activation(core,id,false)?;}
+            if let Some(id)=new_focus {self.offer_activation(core,id,true)?;}
+        }
         if core.coordinator().stacking()!=before.as_slice(){self.render(core)?;}
         emit(format!("INPUT_DONE {command}"));Ok(())
+    }
+    // Translate a canonical focus transition into XDG state, not a second
+    // focus authority. Each live resource uses its own configure/ack pair.
+    fn offer_activation(&mut self,core:&mut Core,id:WindowId,active:bool)->Result<(),String>{
+        let role=self.roles.get_mut(&id).ok_or("missing activation role")?;
+        if role.activation.is_some(){return Err("activation fixture requires prior committed ack".into());}
+        let top=role.top.as_ref().ok_or("missing activation toplevel")?;
+        let x=role.xdg.as_ref().ok_or("missing activation resource")?;
+        if !top.is_alive()||!x.is_alive(){return Err("dead activation resource".into());}
+        let d=top.data::<Surface>().ok_or("missing activation identity")?;
+        let size=core.coordinator().window(id).and_then(|w|w.committed()).ok_or("activation requires mapped role")?;
+        self.serial=self.serial.checked_add(1).ok_or("serial overflow")?;
+        core.configure(id,self.serial,size).map_err(|e|format!("{e:?}"))?;
+        let states=if active {(xdg_toplevel::State::Activated as u32).to_ne_bytes().to_vec()}else{Vec::new()};
+        top.configure(size.width as i32,size.height as i32,states);
+        x.configure(self.serial);
+        role.activation=Some((self.serial,active));role.activation_ack=false;
+        emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,self.serial));
+        emit(format!("ACTIVATE_OFFER {} {} {}",d.ordinal,self.serial,u8::from(active)));
+        Ok(())
     }
     fn render(&mut self,core:&Core)->Result<(),String> {
         let mut placements=Vec::new();
@@ -69,7 +96,8 @@ impl Scene {
         Ok(())
     }
     pub(super) fn finish(&self)->Result<(),String> {
-        let frames=if self.seat.is_some(){8}else{7};
+        let frames=if self.activation{9}else if self.seat.is_some(){8}else{7};
+        if self.activation && self.activation_commits!=4{return Err("missing activation state commits".into());}
         if let Some(seat)=self.seat.as_ref(){seat.finish()?;}
         if self.commits!=4 || self.frames!=frames || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
             return Err(format!("unexpected XDG final state: commits={} frames={} roles={} bytes={}",self.commits,self.frames,self.roles.len(),self.budget.used()));
@@ -147,7 +175,11 @@ impl Dispatch<xdg_surface::XdgSurface,Option<Surface>> for State {
             xdg_surface::Request::AckConfigure{serial}=>{
                 let conn=c.get_data::<Connection>().unwrap();
                 if let Err(e)=s.core.acknowledge(conn.canonical,d.wire,serial){r.post_error(0u32,format!("ack rejected: {e:?}"));}
-                else{emit(format!("ACK {} {} {}",d.ordinal,d.wire,serial));}
+                else{
+                    let role=s.xdg.as_mut().unwrap().roles.get_mut(&d.window).unwrap();
+                    if role.activation.is_some_and(|(expected,_)|expected==serial){role.activation_ack=true;}
+                    emit(format!("ACK {} {} {}",d.ordinal,d.wire,serial));
+                }
             }
             xdg_surface::Request::Destroy=>{}
             xdg_surface::Request::GetPopup{id,..}=>{init.init(id,());r.post_error(0u32,"popup outside fixture");}
@@ -169,6 +201,29 @@ impl State {
         let scene=self.xdg.as_mut().ok_or("missing scene")?;
         let role=scene.roles.get_mut(&d.window).ok_or("missing role")?;
         let surface=self.core.coordinator().surface(d.window).ok_or("missing canonical surface")?;
+        // This fixture accepts a state-only commit only for an explicitly
+        // acknowledged activation configure. Preserve current retained CPU
+        // content and geometry without importing or releasing the buffer.
+        if let Some((serial,active))=role.activation {
+            if !role.activation_ack||role.attachment_pending||surface.preview()!=surface.current() {
+                return Err("activation commit requires acknowledged unchanged attachment".into());
+            }
+            let size=self.core.coordinator().window(d.window).and_then(|w|w.committed()).ok_or("missing mapped size")?;
+            let before=surface.generation();
+            let content=surface.current();
+            let uses=self.core.active_uses();
+            let retained=self.core.retained_buffers();
+            let submitted=self.core.commit(conn,d.wire,Some(size)).map_err(|e|format!("{e:?}"))?;
+            let after=self.core.coordinator().surface(d.window).ok_or("missing committed surface")?;
+            if submitted.lease.is_some()||after.current()!=content||after.generation()!=before+1||
+                self.core.coordinator().window(d.window).and_then(|w|w.committed())!=Some(size)||
+                self.core.active_uses()!=uses||self.core.retained_buffers()!=retained {
+                return Err("activation changed content, geometry or lease ownership".into());
+            }
+            role.activation=None;role.activation_ack=false;scene.activation_commits+=1;
+            emit(format!("ACTIVATE_COMMIT {} {} {} {} {} {}",d.ordinal,serial,u8::from(active),after.generation(),size.width,size.height));
+            return Ok(());
+        }
         // Geometry is taken from the actual validated wire buffer, not the
         // configure suggestion or another mutable window model.
         let preview=surface.preview();
@@ -189,6 +244,7 @@ impl State {
             emit(format!("CONFIGURE {} {} {}",d.ordinal,d.wire,scene.serial));return Ok(());
         }
         let submitted=self.core.commit(conn,d.wire,size).map_err(|e|format!("{e:?}"))?;
+        role.attachment_pending=false;
         let generation=submitted.committed.surface.generation;
         let lease=submitted.lease.ok_or("only new attachment commits supported")?;
         let mut bytes=[0u8;BYTES];
@@ -237,6 +293,7 @@ impl Dispatch<wl_surface::WlSurface,SurfaceData> for State {
                 let id=buffer.data::<Buffer>().and_then(|b|*b.canonical.lock().ok()?);
                 let Some(id)=id else {r.post_error(0u32,"unregistered buffer");return};
                 if let Err(e)=s.core.attach(conn.canonical,d.wire,Some(id)){r.post_error(0u32,format!("attach: {e:?}"));}
+                else{s.xdg.as_mut().unwrap().roles.get_mut(&d.window).unwrap().attachment_pending=true;}
             }
             wl_surface::Request::Damage{..}|wl_surface::Request::Destroy=>{}
             wl_surface::Request::Commit=>{if let Err(e)=s.surface_commit(d){r.post_error(0u32,e);}}

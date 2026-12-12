@@ -34,7 +34,7 @@ def verify_trace(trace,wanted):
     if len(surface)!=1: raise ValueError("unexpected fixture surface count")
     if any(s!=surface[0] for s in re.findall(r"^SUPRA_KEY_[EL] \d+ (\d+)",text,re.M)):
         raise ValueError("keyboard delivered to wrong surface")
-def verify_keyboard(out,lines):
+def verify_keyboard(out,lines,activation=False):
     events=[e for items in STEPS.values() for _,ev in items for e in ev]
     if [x for x in lines if x.startswith("INPUT_DONE key ")]!=["INPUT_DONE key "+e for e in events]:
         raise ValueError("host keyboard forwarding loss or duplication")
@@ -52,6 +52,7 @@ def verify_keyboard(out,lines):
         "b":["E 42","M 1 0 0 0","K 42 0","M 0 0 0 0","K 30 1","K 30 0"],
         "c":["E","M 0 0 0 0","K 48 1","K 48 0"],
     }
+    if activation: expected["a"].append("L")
     map_bytes=(out/"host.keymap").read_bytes()
     if not 1<len(map_bytes)<=1048576 or map_bytes[-1]!=0: raise ValueError("bad host keymap")
     wanted_global=[]
@@ -62,5 +63,8 @@ def verify_keyboard(out,lines):
         wanted_global.extend(f"KEY {ordinal} {x}" for x in wanted)
     if [x for x in lines if x.startswith("KEY ")]!=wanted_global or lines.count("KEYBOARD_CLEAN")!=1:
         raise ValueError("wrong canonical key delivery")
-    if not lines.index("KEY 1 K 42 1")<lines.index("SEAT_RETIRED 1 true")<lines.index("KEY 2 E 42")<lines.index("KEY 2 K 42 0")<lines.index("SEAT_RETIRED 2 true")<lines.index("KEY 3 E"):
+    order=["KEY 1 K 42 1","KEY 1 L","KEY 2 E 42","KEY 2 K 42 0","SEAT_RETIRED 1 false",
+           "SEAT_RETIRED 2 true","KEY 3 E"] if activation else [
+           "KEY 1 K 42 1","SEAT_RETIRED 1 true","KEY 2 E 42","KEY 2 K 42 0","SEAT_RETIRED 2 true","KEY 3 E"]
+    if sorted(lines.index(x) for x in order)!=[lines.index(x) for x in order]:
         raise ValueError("held key or retirement ordering mismatch")

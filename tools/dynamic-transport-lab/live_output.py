@@ -21,7 +21,7 @@ class LiveOutput:
     def __init__(self, client, out, env, frames=7, host_input=False, host_keyboard=False):
         self.client, self.out = client, out
         self.env = dict(env, WAYLAND_DISPLAY="supra-optical-output")
-        if frames not in (7,8): raise ValueError("unsupported frame count")
+        if frames not in (7,8,9): raise ValueError("unsupported frame count")
         self.frames=frames
         self.env["SUPRA_HOST_FRAME_COUNT"] = str(frames)
         for key in list(self.env):
@@ -35,7 +35,7 @@ class LiveOutput:
         self.held=False
         self.forwarded=[]
         self.anchor=None
-        if host_input and frames!=8: raise ValueError("host input requires eight frames")
+        if host_input and frames not in (8,9): raise ValueError("host input requires eight frames")
         self.number = 0
         self.finished = False
 
@@ -274,7 +274,11 @@ def verify_readback(out,frames=7,host_input=False):
             raise ValueError(f"outer readback mismatch in frame {n}")
         results.append({"frame":n,"x":x,"y":y,"pixels":96*32,
                         "different_pixels":0,"rgb_sha256":hashlib.sha256(actual).hexdigest()})
-    if len({item["rgb_sha256"] for item in results})!=frames:
+    hashes=[item["rgb_sha256"] for item in results]
+    if frames==9:
+        if hashes[1]!=hashes[3] or len(set(hashes))!=8:
+            raise ValueError("live focus reversal must restore exactly the prior overlap")
+    elif len(set(hashes))!=frames:
         raise ValueError("fixture must contain distinct frames")
     result={"schema":1,"host":"weston-x11-pixman-private-xvfb" if host_input else "weston-headless-pixman","live_dynamic_wayland_server":True,
             "host_frame_callbacks":frames,"host_buffer_releases":frames,"independent_host_capture":True,

@@ -77,3 +77,5 @@ dpkg-query -W xvfb xdotool >> "$out/outer-versions.txt"
 cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -DSUPRA_KEYBOARD_LAB -I"$work" tools/nested-output-lab/client.c tools/nested-output-lab/keyboard_client.c "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/outer-keyboard-client"
 dpkg-query -W libxkbcommon-dev >> "$out/outer-versions.txt"
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-keyboard" host-keyboard "$work/outer-keyboard-client"
+
+/usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-host-activation" host-activation "$work/outer-keyboard-client"

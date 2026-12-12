@@ -18,6 +18,7 @@ static struct wl_surface *surface;
 static struct xdg_surface *xs;
 static struct xdg_toplevel *top;
 static int configured, released;
+static int state_dirty, state_active;
 static int suggested_width=64;
 static struct wl_seat *seat;
 static struct wl_pointer *pointer;
@@ -44,9 +45,28 @@ static void axis(void*d,struct wl_pointer*p,uint32_t time,uint32_t a,wl_fixed_t 
 static const struct wl_pointer_listener pointer_listener={.enter=enter,.leave=leave,.motion=motion,.button=button,.axis=axis};
 static void ping(void *d, struct xdg_wm_base *w, uint32_t serial) { (void)d; xdg_wm_base_pong(w,serial); }
 static const struct xdg_wm_base_listener wm_listener={.ping=ping};
-static void configure(void *d, struct xdg_surface *x, uint32_t serial) { (void)d; xdg_surface_ack_configure(x,serial); configured=1; }
+static void configure(void *d, struct xdg_surface *x, uint32_t serial) {
+    (void)d; xdg_surface_ack_configure(x,serial);
+    if(getenv("SUPRA_LAB_ACTIVATION")){
+        fprintf(stderr,"SUPRA_ACTIVATION_CONFIG %u %d\n",serial,state_active);
+        if(configured)state_dirty=1;
+    }
+    configured=1;
+}
 static const struct xdg_surface_listener xs_listener={.configure=configure};
-static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {(void)d;(void)t;(void)states;if((w==64||w==48)&&h==32) suggested_width=w;else exit(12);}
+static void top_configure(void *d,struct xdg_toplevel *t,int32_t w,int32_t h,struct wl_array *states) {
+    (void)d;(void)t;
+    if((w==64||w==48)&&h==32) suggested_width=w;else exit(12);
+    if(getenv("SUPRA_LAB_ACTIVATION")){
+        state_active=0;
+        if(states->size%sizeof(uint32_t)!=0)exit(19);
+        uint32_t *state;
+        wl_array_for_each(state,states){
+            if(*state!=XDG_TOPLEVEL_STATE_ACTIVATED||state_active)exit(19);
+            state_active=1;
+        }
+    }
+}
 static void top_close(void *d,struct xdg_toplevel *t){(void)d;(void)t;}
 static const struct xdg_toplevel_listener top_listener={.configure=top_configure,.close=top_close};
 static void release(void *d,struct wl_buffer *b){(void)d;(void)b;released=1;}
@@ -150,6 +170,13 @@ int main(int argc, char **argv) {
             if (!buffer) return 6;
         } else if (command == 'p') {
             if(wl_display_roundtrip(display)<0)return 17;
+#ifdef XDG_FIXTURE
+            if(state_dirty){
+                wl_surface_commit(surface);state_dirty=0;
+                if(wl_display_roundtrip(display)<0)return 20;
+                fprintf(stderr,"SUPRA_ACTIVATION_COMMIT %d\n",state_active);
+            }
+#endif
             puts("PUMP");fflush(stdout);
         } else if (command == 'q') {
             wl_buffer_destroy(buffer);

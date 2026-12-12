@@ -11,9 +11,10 @@ import time
 
 server, client, output, *mode = sys.argv[1:]
 resize = len(mode)==2 and mode[0]=="resize"
-host_keyboard = len(mode)==2 and mode[0]=="host-keyboard"
-host_focus = len(mode)==2 and mode[0] in ("host-focus","host-keyboard")
-focus = len(mode)==2 and mode[0] in ("focus","host-focus","host-keyboard")
+activation = len(mode)==2 and mode[0]=="host-activation"
+host_keyboard = len(mode)==2 and mode[0] in ("host-keyboard","host-activation")
+host_focus = len(mode)==2 and mode[0] in ("host-focus","host-keyboard","host-activation")
+focus = len(mode)==2 and mode[0] in ("focus","host-focus","host-keyboard","host-activation")
 xdg = mode == ["xdg"] or (len(mode) == 2 and mode[0] == "xdg") or resize or focus
 nested = len(mode) == 2 and xdg
 if mode and not xdg: raise ValueError("unsupported fixture mode")
@@ -42,10 +43,10 @@ def wait_marker(path, marker, process):
 with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
     socket = str(Path(runtime) / "transport")
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
-    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG","SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP"):
+    for name in ("WAYLAND_SOCKET", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_DEBUG","SUPRA_LAB_CAPTURE_KEYMAP","SUPRA_LAB_KEYMAP","SUPRA_LAB_ACTIVATION"):
         env.pop(name, None)
     log = out / "server.log"
-    outer = LiveOutput(mode[1], out, env, frames=8 if focus else 7,host_input=host_focus,host_keyboard=host_keyboard) if nested else nullcontext(None)
+    outer = LiveOutput(mode[1], out, env, frames=9 if activation else 8 if focus else 7,host_input=host_focus,host_keyboard=host_keyboard) if nested else nullcontext(None)
     with outer as presenter, log.open("w") as stream:
         if host_keyboard: env["SUPRA_LAB_KEYMAP"]=str(out/"host.keymap")
         proc = subprocess.Popen([server, socket] + ([str(out)] if xdg else []) + (["resize"] if resize else [mode[0]] if focus else []), stdin=subprocess.PIPE if focus else None, stdout=stream, stderr=subprocess.STDOUT, env=env)
@@ -59,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
                 traces.append(trace)
                 client_env=dict(env, WAYLAND_DEBUG="client")
                 if host_keyboard: client_env["SUPRA_LAB_CAPTURE_KEYMAP"]=str(out/f"{name}.keymap")
+                if activation: client_env["SUPRA_LAB_ACTIVATION"]="1"
                 p = subprocess.Popen([client, socket, str(value)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=trace, env=client_env)
                 processes.append(p)
@@ -108,29 +110,33 @@ with tempfile.TemporaryDirectory(prefix="supra-dynamic-") as runtime:
             if focus:
                 exercise("raise-a",a,b)
                 present(3)
+            if activation:
+                exercise("focus-b",a,b)
+                present(4)
+                require(a.poll() is None and b.poll() is None,"live focus transfer lost client")
             require(wa == wb, "independent clients did not reuse wire IDs")
             send(a, "x")
             require(a.wait(timeout=8) == 0, "A disconnect failed")
             wait_marker(log, "DISCONNECT 1 ", proc)
             require(b.poll() is None, "B died with A")
-            present(4 if focus else 3)
-            if focus: exercise("focus-b",b)
+            present(5 if activation else 4 if focus else 3)
+            if focus and not activation: exercise("focus-b",b)
             send(b, "n")
             wb2 = ready(b, 34)
-            present(5 if focus else 4)
+            present(6 if activation else 5 if focus else 4)
             c = start("c", 51)
             wc = ready(c, 51)
-            present(6 if focus else 5)
+            present(7 if activation else 6 if focus else 5)
             require(wc == wa, "replacement client did not reuse wire ID")
             send(b, "q")
             require(b.wait(timeout=8) == 0, "B cleanup failed")
             wait_marker(log, "DISCONNECT 2 ", proc)
-            present(7 if focus else 6)
+            present(8 if activation else 7 if focus else 6)
             if focus: exercise("focus-c",c)
             send(c, "q")
             require(c.wait(timeout=8) == 0, "C cleanup failed")
             require(proc.wait(timeout=8) == 0, "server cleanup failed")
-            present(8 if focus else 7)
+            present(9 if activation else 8 if focus else 7)
             if presenter is not None:
                 presenter.finish()
         finally:
@@ -172,13 +178,13 @@ for name, count in (("a", 1), ("b", 2), ("c", 1)):
     if xdg:
         configure = re.findall(r"xdg_surface@(\d+)\.configure\((\d+)\)", trace)
         ack = re.findall(r"xdg_surface@(\d+)\.ack_configure\((\d+)\)", trace)
-        require(len(configure) == (2 if resize and name=="b" else 1) and configure == ack, "wrong XDG configure/ack")
+        require(len(configure) == ({"a":3,"b":2,"c":2}[name] if activation else 2 if resize and name=="b" else 1) and configure == ack, "wrong XDG configure/ack")
         widths=[int(w) for w in re.findall(r"xdg_toplevel@\d+\.configure\((\d+), 32,",trace)]
-        require(widths==([64,48] if resize and name=="b" else [64]), "unexpected configured geometry")
+        require(widths==([64]*({"a":3,"b":2,"c":2}[name]) if activation else [64,48] if resize and name=="b" else [64]), "unexpected configured geometry")
         buffer_widths=[int(w) for w in re.findall(r"wl_shm_pool@\d+\.create_buffer\(new id wl_buffer@\d+, 0, (\d+), 32, 256, 1\)",trace)]
         require(buffer_widths==([64,48] if resize and name=="b" else [64]*count),"unexpected buffer geometry")
         require(len(re.findall(r"wl_surface@\d+\.attach\(", trace)) == count, "wrong wire attach count")
-        require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1, "wrong wire commit count")
+        require(len(re.findall(r"wl_surface@\d+\.commit\(", trace)) == count+1+({"a":2,"b":1,"c":1}[name] if activation else 0), "wrong wire commit count")
 report = {
     "schema": 1, "dynamic_connections": 3, "simultaneous_connections": 2,
     "distinct_canonical_buffers": 4, "bytes_read_from_received_descriptors": 32768,
@@ -191,7 +197,8 @@ if xdg:
               [(32,34),(0,51)],[(0,51)],[]]
     frames = [re.fullmatch(r"FRAME (\d+) (frame-\d+\.rgba)", x) for x in lines if x.startswith("FRAME ")]
     if focus: scenes.insert(2,[(32,33),(0,17)])
-    frame_count=8 if focus else 7
+    if activation: scenes.insert(3,[(0,17),(32,33)])
+    frame_count=9 if activation else 8 if focus else 7
     require(len(frames)==frame_count and all(frames), "wrong frame count")
     for i, layers in enumerate(scenes,1):
         require(frames[i-1].groups()==(str(i),f"frame-{i}.rgba"), "wrong frame identity")
@@ -208,21 +215,24 @@ if xdg:
     releases = [re.fullmatch(r"RELEASE (\d+) (\d+) (\d+) (\S+)",x) for x in lines if x.startswith("RELEASE ")]
     configs = [re.fullmatch(r"CONFIGURE (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("CONFIGURE ")]
     acks = [re.fullmatch(r"ACK (\d+) (\d+) (\d+)",x) for x in lines if x.startswith("ACK ")]
-    require(len(configs)==len(acks)==(4 if resize else 3) and all(configs+acks), "missing canonical config")
+    require(len(configs)==len(acks)==(7 if activation else 4 if resize else 3) and all(configs+acks), "missing canonical config")
     require([m.groups() for m in configs]==[m.groups() for m in acks], "canonical ack mismatch")
-    require([int(m[3]) for m in configs]==list(range(1,5 if resize else 4)), "serial reused")
+    require([int(m[3]) for m in configs]==list(range(1,8 if activation else 5 if resize else 4)), "serial reused")
     require(len(commits)==len(releases)==4 and all(commits+releases), "missing canonical commit/release")
-    for m,rel,record,generation,frame_no in zip(commits,releases,records,[2,2,3,2],([1,2,5,6] if focus else [1,2,4,5]),strict=True):
+    for m,rel,record,generation,frame_no in zip(commits,releases,records,([2,2,4,2] if activation else [2,2,3,2]),([1,2,6,7] if activation else [1,2,5,6] if focus else [1,2,4,5]),strict=True):
         require((m[1],m[4],m[5],m[6])==(record[1],record[4],record[5],record[6]), "commit backing mismatch")
         require(int(m[3])==generation and rel.groups()==(m[1],m[2],record[3],record[4]), "release identity mismatch")
         require(lines.index(m[0])<lines.index(frames[frame_no-1][0])<lines.index(rel[0]), "release before CPU readback")
     require(lines.count(f"XDG_CLEAN 4 {frame_count} 0")==1, "missing scene cleanup")
     if focus:
         from focus_evidence import verify_focus
-        verify_focus(out,[x for x in lines if not x.startswith("INPUT_DONE key ")],host_focus)
+        verify_focus(out,[x for x in lines if not x.startswith("INPUT_DONE key ")],host_focus,activation)
         if host_keyboard:
             from keyboard_evidence import verify_keyboard
-            verify_keyboard(out,lines)
+            verify_keyboard(out,lines,activation)
+        if activation:
+            from activation_evidence import verify_activation
+            verify_activation(out,lines)
     if resize:
         geometry=[re.fullmatch(r"GEOMETRY (\d+) (\d+) (\d+) (\d+) (\d+)",x)
                   for x in lines if x.startswith("GEOMETRY ")]
@@ -254,6 +264,9 @@ if xdg:
                 report.update(schema=7,outer_wayland_keyboard_callbacks_verified=True,
                               identical_host_inner_keymap_verified=True,canonical_keyboard_delivery_verified=True,
                               host_keyboard_events=8,xdg_activated_state_verified=False)
+            if activation:
+                report.update(schema=8,xdg_activated_state_verified=True,live_focus_transfer_verified=True,
+                              activation_state_commits=4,activation_no_new_buffer_verified=True)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,
