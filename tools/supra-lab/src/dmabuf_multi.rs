@@ -53,6 +53,11 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
         la.buffer()==ida&&lb.buffer()==idb,"wrong two-client leases")?;
     log.write_all(format!("SUPRA_MULTI_RUST_BOTH={pid}:{sa}:{ba}:{ca}:{cb}:{na}:{nb}\n").as_bytes())?;
     receive(&mut channel,1)?;
+    let egl=std::env::var_os("SUPRA_LAB_EGL_LEASE").is_some();
+    if egl{
+        require(*na==8192&&*nb==8192&&core.coordinator().stacking()==[wa,wb],"wrong canonical scene order")?;
+        compose_scene(Some(la.backing()),lb.backing(),&log)?;
+    }
     let read=|fd:&OwnedFd,n:u32,mode:&str,log:&std::fs::File|->io::Result<()> {
         let status=Command::new("/dmabuf").arg("--read-lease").arg(n.to_string()).arg(mode)
             .stdin(Stdio::from(fd.try_clone()?)).stdout(Stdio::from(log.try_clone()?))
@@ -80,6 +85,10 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
         &&core.active_uses()==1&&core.retained_buffers()==1&&core.coordinator().window(wa).is_none()
         &&core.coordinator().window(wb).is_some_and(|w|w.mapped()),"A disconnect affected B")?;
     log.write_all(format!("SUPRA_MULTI_RUST_A_DISCONNECT={pid}\n").as_bytes())?;
+    if egl{
+        require(core.coordinator().stacking()==[wb],"retired client still in scene")?;
+        compose_scene(None,lb.backing(),&log)?;
+    }
     read(lb.backing(),*nb,"multi-b",&log)?;
     require(checked(core.complete(lb))?==Completion::Release{client:b,object:*bb,buffer:idb}
         &&core.active_uses()==0,"wrong B release")?;
@@ -92,4 +101,17 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
     log.write_all(format!("SUPRA_MULTI_RUST_CLEAN={pid}\n").as_bytes())?;
     channel.write_all(&[3])?;
     Ok(())
+}
+
+/// Two actual leases, or only the survivor after canonical disconnect.
+/// Renderer owns only cloned descriptors and logs on the serial stream.
+fn compose_scene(a:Option<&OwnedFd>,b:&OwnedFd,log:&std::fs::File)->io::Result<()>{
+    let mut command=Command::new("/egl-dmabuf");
+    command.arg("--scene").stderr(Stdio::from(log.try_clone()?));
+    if let Some(a)=a{
+        command.arg("both").stdin(Stdio::from(a.try_clone()?)).stdout(Stdio::from(b.try_clone()?));
+    }else{
+        command.arg("only-b").stdin(Stdio::from(b.try_clone()?)).stdout(Stdio::from(log.try_clone()?));
+    }
+    require(command.status()?.success(),"actual canonical scene composition failed")
 }

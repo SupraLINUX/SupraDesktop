@@ -66,4 +66,7 @@ timeout --kill-after=5 240 qemu-system-x86_64 -accel kvm -machine q35 -cpu host 
 if [[ "$mode" = egl-dmabuf ]]; then python3 tools/egl-lab/dmabuf_evidence.py "$out"; fi
 python3 tools/drm-lab/evidence.py "$out"
 if [[ "$mode" = dmabuf || "$mode" = egl-lease ]]; then python3 tools/drm-lab/dmabuf_evidence.py "$out"; fi
-if [[ "$mode" = egl-lease ]]; then python3 tools/egl-lab/lease_evidence.py "$out"; fi
+if [[ "$mode" = egl-lease ]]; then
+    python3 tools/egl-lab/lease_evidence.py "$out"
+    python3 tools/egl-lab/scene_evidence.py "$out"
+fi

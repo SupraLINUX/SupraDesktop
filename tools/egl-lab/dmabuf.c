@@ -36,22 +36,27 @@ static int has(const char *extensions,const char *name){
     }
     return 0;
 }
+static FILE *evidence;
 static int blocked(const char *reason){
-    printf("SUPRA_EGL_DMABUF_BLOCKED=%s\n",reason);return 77;
+    fprintf(evidence,"SUPRA_EGL_DMABUF_BLOCKED=%s\n",reason);return 77;
 }
 static GLuint shader(GLenum kind,const char *text){
     GLuint s=glCreateShader(kind);glShaderSource(s,1,&text,NULL);glCompileShader(s);
     GLint ok;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);require(ok,"shader");return s;
 }
+#include "dmabuf_scene.h"
 int main(int argc,char **argv){
+    int scene=argc==3&&!strcmp(argv[1],"--scene");
     int lease=argc==3&&!strcmp(argv[1],"--lease");
-    require(lease||argc==2,"private virtio node or inherited fixture lease required");
-    const char *mode=lease?argv[2]:NULL;
+    evidence=scene?stderr:stdout;
+    require(scene||lease||argc==2,"private virtio node or inherited fixture lease required");
+    const char *mode=(lease||scene)?argv[2]:NULL;
+    if(scene)require(!strcmp(mode,"both")||!strcmp(mode,"only-b"),"scene fixture mode");
     if(lease)require(!strcmp(mode,"xdg-lease")||!strcmp(mode,"explicit-sync")||
         !strcmp(mode,"persistent-1")||!strcmp(mode,"persistent-2")||
         !strcmp(mode,"multi-a")||!strcmp(mode,"multi-b"),"lease fixture mode");
     int producer=-1;
-    if(!lease){
+    if(!lease&&!scene){
         producer=open(argv[1],O_RDWR|O_CLOEXEC);require(producer>=0,"DRM open");
         char name[64]={0};struct drm_version version={.name_len=sizeof name-1,.name=name};
         require(drm_call(producer,DRM_IOCTL_VERSION,&version)==0&&!strcmp(name,"virtio_gpu"),"virtio device identity");
@@ -67,17 +72,23 @@ int main(int argc,char **argv){
     require(eglChooseConfig(display,config_attrs,&cfg,1,&count)&&count==1,"config");
     const EGLint ctx_attrs[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
     EGLContext ctx=eglCreateContext(display,cfg,EGL_NO_CONTEXT,ctx_attrs);require(ctx!=EGL_NO_CONTEXT,"context");
-    const EGLint surf_attrs[]={EGL_WIDTH,W,EGL_HEIGHT,H,EGL_NONE};
+    const EGLint surf_attrs[]={EGL_WIDTH,scene?SCENE_W:W,EGL_HEIGHT,H,EGL_NONE};
     EGLSurface surf=eglCreatePbufferSurface(display,cfg,surf_attrs);require(surf!=EGL_NO_SURFACE,"pbuffer");
     require(eglMakeCurrent(display,surf,surf,ctx),"current");
     const char *renderer=(const char*)glGetString(GL_RENDERER);
     require(renderer&&strstr(renderer,"llvmpipe"),"required software renderer");
-    printf("SUPRA_EGL_DMABUF_RENDERER=%s\n",renderer);
+    fprintf(evidence,"SUPRA_EGL_DMABUF_RENDERER=%s\n",renderer);
     if(!has((const char*)glGetString(GL_EXTENSIONS),"GL_OES_EGL_image"))return blocked("GL_OES_EGL_image");
     PFNEGLCREATEIMAGEKHRPROC create=(PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
     PFNEGLDESTROYIMAGEKHRPROC destroy=(PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target=(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     require(create&&destroy&&target,"extension functions");
+    if(scene){
+        compose_scene(display,create,destroy,target,!strcmp(mode,"both"));
+        require(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)&&eglDestroySurface(display,surf)&&eglDestroyContext(display,ctx)&&eglTerminate(display),"scene EGL cleanup");
+        fprintf(evidence,"SUPRA_EGL_SCENE_COMPLETE=%s:3072\n",mode);
+        return 0;
+    }
     struct drm_mode_create_dumb dumb={.width=W,.height=H,.bpp=32};
     struct drm_prime_handle prime={.fd=-1};
     if(lease){
