@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 mod xdg;
 mod seat;
 mod keyboard;
+mod egl;
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     backend::{ClientData, ClientId as WireClientId, DisconnectReason},

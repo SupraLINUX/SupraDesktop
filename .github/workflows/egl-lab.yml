@@ -1,0 +1,57 @@
+name: Supra EGL candidate API and dynamic composition
+on:
+  push:
+    branches: ['research/m01-graphics-validation']
+    paths: ['tools/egl-lab/**', 'tools/dynamic-transport-lab/**', 'crates/supra-window/**', 'crates/supra-render-cpu/**', '.github/workflows/egl-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shader-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private API tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config
+      - name: Compile and compare independent scenes
+        run: |
+          mkdir -p evidence
+          dpkg-query -W libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 > evidence/native-versions.txt
+          cc -std=c11 -Wall -Wextra -Werror tools/egl-lab/compose.c $(pkg-config --cflags --libs egl glesv2) -o "$RUNNER_TEMP/egl-compose"
+          ldd "$RUNNER_TEMP/egl-compose" > evidence/native-links.txt
+          python3 tools/egl-lab/verify.py "$RUNNER_TEMP/egl-compose" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-shader-reference
+          path: evidence/
+          retention-days: 7
+  dynamic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private API and transport tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libwayland-dev wayland-protocols weston python3-pil xvfb xdotool libxkbcommon-dev
+          rustup toolchain install 1.88.0 --profile minimal
+      - name: Real Wayland input and GLES output against CPU oracle
+        run: bash tools/dynamic-transport-lab/build.sh evidence egl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-dynamic-composition
+          path: evidence/
+          retention-days: 7

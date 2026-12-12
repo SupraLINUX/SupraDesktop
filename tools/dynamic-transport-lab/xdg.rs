@@ -117,11 +117,18 @@ impl Scene {
             placements.push(Placed{x:origin.position.x.try_into().map_err(|_|"invalid x")?,y:origin.position.y.try_into().map_err(|_|"invalid y")?,
                 snapshot:Snapshot{window:id,generation:surface.generation(),state:surface.current(),content:content.clone()}});
         }
+        let egl=std::env::var_os("SUPRA_LAB_EGL_WORKER").map(|worker|
+            super::egl::render(std::path::Path::new(&worker),&self.out,self.frames+1,&placements)).transpose()?;
         self.frame.update(placements).map_err(|e|format!("{e:?}"))?;
         self.frames+=1;
         let filename=format!("frame-{}.rgba",self.frames);
         let pixels:Vec<u8>=self.frame.pixels().iter().flatten().copied().collect();
-        fs::write(self.out.join(&filename),pixels).map_err(|e|e.to_string())?;
+        if let Some(actual)=egl{
+            if actual!=pixels{return Err("EGL readback differs from independent CPU oracle".into());}
+            fs::write(self.out.join(format!("cpu-reference-{}.rgba",self.frames)),&pixels).map_err(|e|e.to_string())?;
+            fs::write(self.out.join(&filename),actual).map_err(|e|e.to_string())?;
+            emit(format!("EGL_MATCH {} {}",self.frames,pixels.len()));
+        }else{fs::write(self.out.join(&filename),pixels).map_err(|e|e.to_string())?;}
         emit(format!("FRAME {} {}",self.frames,filename));
         Ok(())
     }
