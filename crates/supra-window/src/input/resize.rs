@@ -13,6 +13,14 @@ pub struct Geometry { pub origin:Point, pub size:Size }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Limits { pub min:Size,pub max:Size }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Request {
+    pub window:WindowId,
+    pub serial:u32,
+    pub origin:Point,
+    pub edge:Edge,
+    pub limits:Limits,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error { InvalidPress, Unauthorized, Busy, InvalidGeometry, Overflow }
 
 #[derive(Clone,Copy)]
@@ -35,8 +43,8 @@ impl Resize {
         self.grant=Some((press,serial));
         Ok(())
     }
-    pub fn begin(&mut self,pointer:&Pointer,core:&impl SceneView,window:WindowId,serial:u32,
-                 origin:Point,edge:Edge,limits:Limits)->Result<(),Error>{
+    pub fn begin(&mut self,pointer:&Pointer,core:&impl SceneView,request:Request)->Result<(),Error>{
+        let Request{window,serial,origin,edge,limits}=request;
         if self.active.is_some(){return Err(Error::Busy);}
         let (press,delivered)=self.grant.ok_or(Error::Unauthorized)?;
         if press.window!=window||delivered!=serial||pointer.grab_press()!=Some(press){

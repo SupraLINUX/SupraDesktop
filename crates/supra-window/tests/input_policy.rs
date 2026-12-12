@@ -235,7 +235,7 @@ fn leased_keyboard_uses_canonical_focus_across_three_client_lifetimes() {
 
 #[test]
 fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
-    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry,Error as ResizeError}};
+    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry,Request,Error as ResizeError}};
     let mut i=XdgIngress::new(2048);
     let (ca,a)=mapped(&mut i,1,false);
     let (_,b)=mapped(&mut i,2,false);
@@ -245,15 +245,15 @@ fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
     let mut r=Resize::default();
     let c=i.coordinator();
     p.motion(c,OUTPUT,&origins,point(7,2)).unwrap();
-    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    assert_eq!(r.begin(&p,c,Request{window:a,serial:7,origin:point(0,0),edge:Edge::Right,limits}),Err(ResizeError::Unauthorized));
     p.button(c,OUTPUT,&origins,272,true).unwrap();
     assert_eq!(r.record_press(&p,b,272,7),Err(ResizeError::InvalidPress));
     r.record_press(&p,a,272,7).unwrap();
-    assert_eq!(r.begin(&p,c,b,7,point(10,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
-    assert_eq!(r.begin(&p,c,a,6,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
-    r.begin(&p,c,a,7,point(0,0),Edge::Right,limits).unwrap();
+    assert_eq!(r.begin(&p,c,Request{window:b,serial:7,origin:point(10,0),edge:Edge::Right,limits}),Err(ResizeError::Unauthorized));
+    assert_eq!(r.begin(&p,c,Request{window:a,serial:6,origin:point(0,0),edge:Edge::Right,limits}),Err(ResizeError::Unauthorized));
+    r.begin(&p,c,Request{window:a,serial:7,origin:point(0,0),edge:Edge::Right,limits}).unwrap();
     assert_eq!(r.record_press(&p,a,272,8),Err(ResizeError::InvalidPress));
-    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Busy));
+    assert_eq!(r.begin(&p,c,Request{window:a,serial:7,origin:point(0,0),edge:Edge::Right,limits}),Err(ResizeError::Busy));
     p.motion(c,OUTPUT,&origins,point(15,2)).unwrap();
     assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(0,0),size:Size{width:16,height:6}}));
     assert_eq!(input::SceneView::mapped_size(c,a),Some(Size{width:8,height:6}));
@@ -261,12 +261,12 @@ fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
     p.button(c,OUTPUT,&origins,272,false).unwrap();
     assert_eq!(r.sync(&p,c),Some(a));
     assert_eq!(r.suggestion(&p,c).unwrap(),None);
-    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    assert_eq!(r.begin(&p,c,Request{window:a,serial:7,origin:point(0,0),edge:Edge::Right,limits}),Err(ResizeError::Unauthorized));
     p.button(c,OUTPUT,&origins,273,false).unwrap();
     p.motion(c,OUTPUT,&origins,point(7,2)).unwrap();
     p.button(c,OUTPUT,&origins,272,true).unwrap();
     r.record_press(&p,a,272,9).unwrap();
-    r.begin(&p,c,a,9,point(0,0),Edge::Right,limits).unwrap();
+    r.begin(&p,c,Request{window:a,serial:9,origin:point(0,0),edge:Edge::Right,limits}).unwrap();
     i.disconnect(ca).unwrap();
     assert_eq!(r.sync(&p,i.coordinator()),Some(a));
     p.retire(a);
@@ -275,7 +275,7 @@ fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
 
 #[test]
 fn interactive_resize_edges_anchor_and_clamp_without_mutating_scene() {
-    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry}};
+    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry,Request}};
     let mut i=XdgIngress::new(2048);
     let (_,a)=mapped(&mut i,1,false);
     let origins=[origin(a,4,4)];
@@ -291,7 +291,7 @@ fn interactive_resize_edges_anchor_and_clamp_without_mutating_scene() {
         p.motion(c,OUTPUT,&origins,point(5,5)).unwrap();
         p.button(c,OUTPUT,&origins,272,true).unwrap();
         r.record_press(&p,a,272,1).unwrap();
-        r.begin(&p,c,a,1,point(4,4),edge,limits).unwrap();
+        r.begin(&p,c,Request{window:a,serial:1,origin:point(4,4),edge,limits}).unwrap();
         p.motion(c,OUTPUT,&origins,point(7,8)).unwrap();
         assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(x,y),size:Size{width:w,height:h}}));
         if edge==Edge::TopLeft {
