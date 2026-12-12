@@ -3,6 +3,7 @@ use std::{env, fs, io, path::PathBuf};
 mod dmabuf_lease;
 mod dmabuf_multi;
 mod egl_blur_fixture;
+mod egl_material_fixture;
 
 fn main() -> io::Result<()> {
     let mut args=env::args_os().skip(1);
@@ -22,6 +23,11 @@ fn main() -> io::Result<()> {
         let helper=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing helper"))?);
         let dir=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
         return supra_lab::nested_output::run(&helper,&dir);
+    }
+    if first=="--egl-material-reference" {
+        let output=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
+        if args.next().is_some(){return Err(io::Error::other("unexpected material argument"));}
+        return egl_material_fixture::write(&output);
     }
     if first=="--egl-blur-reference" {
         let output=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);

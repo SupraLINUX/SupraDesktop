@@ -164,3 +164,29 @@ jobs:
           name: supraglass-egl-gaussian
           path: evidence/
           retention-days: 7
+  supraglass-material:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private FP32 GLES tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config
+      - name: Compare real shader refraction, dispersion, Fresnel and coverage
+        run: |
+          cargo run --locked -p supra-lab -- --egl-material-reference evidence
+          cc -std=c11 -Wall -Wextra -Werror tools/egl-lab/material.c $(pkg-config --cflags --libs egl glesv2) -o "$RUNNER_TEMP/egl-material"
+          python3 tools/egl-lab/material_evidence.py "$RUNNER_TEMP/egl-material" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supraglass-egl-material
+          path: evidence/
+          retention-days: 7
