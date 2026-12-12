@@ -25,6 +25,13 @@ for attempt in 1 2 3 4 5; do
                 if test -x /dmabuf; then
                     /dmabuf "$node" || finish FAIL
                 fi
+                if test -x /egl-dmabuf; then
+                    export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+                    export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+                    /egl-dmabuf "$node"
+                    rc=$?
+                    case "$rc" in 0) ;; 77) finish BLOCKED;; *) finish FAIL;; esac
+                fi
                 finish PASS;;
             77) ;;
             *) finish FAIL;;

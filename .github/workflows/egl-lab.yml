@@ -100,3 +100,22 @@ jobs:
           name: egl-persistent-dynamic
           path: evidence/
           retention-days: 7
+  virtual-dmabuf-import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install disposable virtual DRM and GLES tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual busybox-static libdrm-dev cpio zstd acl libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config
+      - name: Actual virtual DRM PRIME into GLES EGLImage
+        run: bash tools/drm-lab/run.sh evidence egl-dmabuf
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-virtual-dmabuf
+          path: evidence/
+          retention-days: 7
