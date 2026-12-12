@@ -3,6 +3,7 @@
 //! in logical output coordinates. No wire authorization or input regions.
 pub mod pointer;
 pub mod keyboard;
+pub mod resize;
 use crate::{Size,WindowId,cpu_content::{CpuCoordinator,Error as CoreError}};
 use std::collections::BTreeMap;
 

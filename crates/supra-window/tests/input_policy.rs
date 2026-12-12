@@ -232,3 +232,77 @@ fn leased_keyboard_uses_canonical_focus_across_three_client_lifetimes() {
     assert_eq!(input::keyboard_target(c.coordinator()),None);
     assert_eq!((c.active_uses(),c.retained_buffers()),(0,0));
 }
+
+#[test]
+fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
+    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry,Error as ResizeError}};
+    let mut i=XdgIngress::new(2048);
+    let (ca,a)=mapped(&mut i,1,false);
+    let (_,b)=mapped(&mut i,2,false);
+    let origins=[origin(a,0,0),origin(b,10,0)];
+    let limits=Limits{min:Size{width:2,height:2},max:Size{width:16,height:12}};
+    let mut p=Pointer::default();
+    let mut r=Resize::default();
+    let c=i.coordinator();
+    p.motion(c,OUTPUT,&origins,point(7,2)).unwrap();
+    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    p.button(c,OUTPUT,&origins,272,true).unwrap();
+    assert_eq!(r.record_press(&p,b,272,7),Err(ResizeError::InvalidPress));
+    r.record_press(&p,a,272,7).unwrap();
+    assert_eq!(r.begin(&p,c,b,7,point(10,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    assert_eq!(r.begin(&p,c,a,6,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    r.begin(&p,c,a,7,point(0,0),Edge::Right,limits).unwrap();
+    assert_eq!(r.record_press(&p,a,272,8),Err(ResizeError::InvalidPress));
+    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Busy));
+    p.motion(c,OUTPUT,&origins,point(15,2)).unwrap();
+    assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(0,0),size:Size{width:16,height:6}}));
+    assert_eq!(c.mapped_size(a),Some(Size{width:8,height:6}));
+    p.button(c,OUTPUT,&origins,273,true).unwrap();
+    p.button(c,OUTPUT,&origins,272,false).unwrap();
+    assert_eq!(r.sync(&p,c),Some(a));
+    assert_eq!(r.suggestion(&p,c).unwrap(),None);
+    assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Unauthorized));
+    p.button(c,OUTPUT,&origins,273,false).unwrap();
+    p.motion(c,OUTPUT,&origins,point(7,2)).unwrap();
+    p.button(c,OUTPUT,&origins,272,true).unwrap();
+    r.record_press(&p,a,272,9).unwrap();
+    r.begin(&p,c,a,9,point(0,0),Edge::Right,limits).unwrap();
+    i.disconnect(ca).unwrap();
+    assert_eq!(r.sync(&p,i.coordinator()),Some(a));
+    p.retire(a);
+    assert_eq!(r.suggestion(&p,i.coordinator()).unwrap(),None);
+}
+
+#[test]
+fn interactive_resize_edges_anchor_and_clamp_without_mutating_scene() {
+    use input::{pointer::Pointer,resize::{Resize,Edge,Limits,Geometry}};
+    let mut i=XdgIngress::new(2048);
+    let (_,a)=mapped(&mut i,1,false);
+    let origins=[origin(a,4,4)];
+    let limits=Limits{min:Size{width:2,height:2},max:Size{width:16,height:12}};
+    let c=i.coordinator();
+    for (edge,x,y,w,h) in [
+        (Edge::Top,4,7,8,3),(Edge::Bottom,4,4,8,9),
+        (Edge::Left,6,4,6,6),(Edge::Right,4,4,10,6),
+        (Edge::TopLeft,6,7,6,3),(Edge::TopRight,4,7,10,3),
+        (Edge::BottomLeft,6,4,6,9),(Edge::BottomRight,4,4,10,9),
+    ] {
+        let mut p=Pointer::default();let mut r=Resize::default();
+        p.motion(c,OUTPUT,&origins,point(5,5)).unwrap();
+        p.button(c,OUTPUT,&origins,272,true).unwrap();
+        r.record_press(&p,a,272,1).unwrap();
+        r.begin(&p,c,a,1,point(4,4),edge,limits).unwrap();
+        p.motion(c,OUTPUT,&origins,point(7,8)).unwrap();
+        assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(x,y),size:Size{width:w,height:h}}));
+        if edge==Edge::TopLeft {
+            p.motion(c,OUTPUT,&origins,point(i64::MAX,i64::MAX)).unwrap();
+            assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(10,8),size:Size{width:2,height:2}}));
+            // Use the opposite extreme without overflowing local pointer coordinates.
+            p.motion(c,OUTPUT,&origins,point(i64::MIN+4,i64::MIN+4)).unwrap();
+            assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(-4,-2),size:Size{width:16,height:12}}));
+        }
+        assert_eq!(c.mapped_size(a),Some(Size{width:8,height:6}));
+        p.retire(a);r.retire(a);
+        assert_eq!(r.active_window(),None);
+    }
+}
