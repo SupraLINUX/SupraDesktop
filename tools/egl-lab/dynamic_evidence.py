@@ -9,13 +9,25 @@ if not transport["interactive_right_edge_resize_verified"] or transport["outer_f
 lines=(out/"server.log").read_text().splitlines()
 if [s for s in lines if s.startswith("EGL_MATCH ")]!=[f"EGL_MATCH {n} 12288" for n in range(1,9)]:
     raise ValueError("incomplete integrated GLES evidence")
+persistent=len(sys.argv)==3 and sys.argv[2]=="egl-persistent"
+if persistent:
+    session=(out/"egl-session.log").read_text().splitlines()
+    if len([s for s in session if s.startswith("EGL_LAB_RENDERER ")])!=1 or "llvmpipe" not in "\n".join(session).lower():
+        raise ValueError("expected one software context")
+    if [s for s in lines if s.startswith("EGL_SESSION_CLEAN ")]!=["EGL_SESSION_CLEAN 8"]:
+        raise ValueError("missing worker cleanup")
+    if [s for s in session if s.startswith("EGL_LAB_COMPLETE ")]!=[f"EGL_LAB_COMPLETE {n} 12288" for n in [1,2,2,1,1,2,1,0]]:
+        raise ValueError("unexpected persistent layer sequence")
+    if session[-1]!="EGL_LAB_CONTEXT_CLEAN 8 10 8":
+        raise ValueError("unexpected persistent retirement counts")
 results=[]
 for n in range(1,9):
     data=(out/f"egl-frame-{n}.rgba").read_bytes()
     if data!=(out/f"cpu-reference-{n}.rgba").read_bytes() or data!=(out/f"frame-{n}.rgba").read_bytes():
         raise ValueError("candidate output not delivered")
-    log=(out/f"egl-frame-{n}.log").read_text()
-    if "llvmpipe" not in log.lower() or "EGL_LAB_COMPLETE" not in log: raise ValueError("missing actual API completion")
+    if not persistent:
+        log=(out/f"egl-frame-{n}.log").read_text()
+        if "llvmpipe" not in log.lower() or "EGL_LAB_COMPLETE" not in log: raise ValueError("missing actual API completion")
     with Image.open(out/f"host-frame-{n}.png") as image:
         pixels=image.convert("RGB").crop((39,286,135,318)).tobytes()
     if pixels!=Image.frombytes("RGBA",(96,32),data).convert("RGB").tobytes():
@@ -23,6 +35,6 @@ for n in range(1,9):
     results.append({"frame":n,"pixels":3072,"different_pixels":0,"sha256":hashlib.sha256(data).hexdigest()})
 report={"schema":1,"dynamic_gles_candidate_verified":True,"software_renderer_verified":True,
         "physical_gpu_verified":False,"cpu_oracle_verified":True,"host_capture_verified":True,
-        "fence_wait_verified":True,"zero_copy_verified":False,"frames":results}
+        "fence_wait_verified":True,"zero_copy_verified":False,"persistent_dynamic_context_verified":persistent,"frames":results}
 (out/"dynamic-egl-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
 print(json.dumps(report,sort_keys=True))

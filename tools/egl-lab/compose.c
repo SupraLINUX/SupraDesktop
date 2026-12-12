@@ -78,7 +78,8 @@ static uint32_t render(const char *input,const char *output,GLuint prog,const GL
     return count;
 }
 int main(int argc,char **argv){
-    check(argc>=3&&argc<=129&&(argc%2)==1,"one to 64 input/output pairs required");
+    int persistent=argc==3&&strcmp(argv[1],"--session")==0;
+    check(persistent||(argc>=3&&argc<=129&&(argc%2)==1),"one to 64 input/output pairs or private session required");
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);check(d!=EGL_NO_DISPLAY,"display");
     EGLint major=0,minor=0;check(eglInitialize(d,&major,&minor),"initialize");
     check(eglBindAPI(EGL_OPENGL_ES_API),"bind API");
@@ -109,7 +110,23 @@ int main(int argc,char **argv){
     check(extensions!=NULL,"EGL extensions");
     fprintf(stderr,"EGL_LAB_EXTENSIONS %s\n",extensions);
     unsigned frames=0,layers=0;
-    for(int i=1;i<argc;i+=2){
+    if(persistent){
+        puts("READY");check(fflush(stdout)==0,"ready flush");
+        char line[32],input[4096],output[4096];
+        for(;;){
+            check(fgets(line,sizeof line,stdin)!=NULL,"session ended without stop");
+            if(strcmp(line,"STOP\n")==0)break;
+            check(frames<64,"frame bound");
+            char expected[32];snprintf(expected,sizeof expected,"FRAME %u\n",frames+1);
+            check(strcmp(line,expected)==0,"unexpected frame sequence");
+            int a=snprintf(input,sizeof input,"%s/egl-input-%u.bin",argv[2],frames+1);
+            int b=snprintf(output,sizeof output,"%s/egl-frame-%u.rgba",argv[2],frames+1);
+            check(a>0&&(size_t)a<sizeof input&&b>0&&(size_t)b<sizeof output,"path bound");
+            layers+=render(input,output,prog,dst,fbo);frames++;
+            check(glIsTexture(dst[0])&&glIsTexture(dst[1])&&glIsFramebuffer(fbo[0])&&glIsFramebuffer(fbo[1]),"persistent targets lost");
+            printf("DONE %u\n",frames);check(fflush(stdout)==0,"frame flush");
+        }
+    }else for(int i=1;i<argc;i+=2){
         layers+=render(argv[i],argv[i+1],prog,dst,fbo);frames++;
         check(glIsTexture(dst[0])&&glIsTexture(dst[1])&&glIsFramebuffer(fbo[0])&&glIsFramebuffer(fbo[1]),"persistent targets lost");
     }
@@ -120,5 +137,7 @@ int main(int argc,char **argv){
     check(glGetError()==GL_NO_ERROR,"cleanup");
     check(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"unbind");
     check(eglDestroySurface(d,surf)&&eglDestroyContext(d,ctx)&&eglTerminate(d),"EGL cleanup");
-    fprintf(stderr,"EGL_LAB_CONTEXT_CLEAN %u %u %u\n",frames,layers,frames);return 0;
+    fprintf(stderr,"EGL_LAB_CONTEXT_CLEAN %u %u %u\n",frames,layers,frames);
+    if(persistent){puts("CLEAN");check(fflush(stdout)==0,"cleanup flush");}
+    return 0;
 }

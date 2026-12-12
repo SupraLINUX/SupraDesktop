@@ -24,11 +24,16 @@ pub(super) struct Scene {
     pub(super) seat:Option<Seat>,
     activation:bool, activation_commits:usize,
     interactive:bool, resize_commits:usize, resize_end_commits:usize,
+    egl_session:Option<super::egl::Session>,
 }
 impl Scene {
-    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>,activation:bool,interactive:bool)->Self {
-        Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
-            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard,interactive)),activation,activation_commits:0,interactive,resize_commits:0,resize_end_commits:0}
+    pub(super) fn new(out:PathBuf,focus:bool,host_focus:bool,keyboard:Option<super::keyboard::KeySeat>,activation:bool,interactive:bool)->Result<Self,String> {
+        let egl_session=if std::env::var_os("SUPRA_LAB_EGL_PERSISTENT").is_some(){
+            let worker=std::env::var_os("SUPRA_LAB_EGL_WORKER").ok_or("persistent EGL requires worker")?;
+            Some(super::egl::Session::new(std::path::Path::new(&worker),&out)?)
+        }else{None};
+        Ok(Self {roles:BTreeMap::new(),content:BTreeMap::new(),budget:CopyBudget::new(BYTES*8),
+            frame:Frame::new(96,32,96*32).expect("fixture output"),out,frames:0,commits:0,serial:0,seat:focus.then(||Seat::new(host_focus,keyboard,interactive)),activation,activation_commits:0,interactive,resize_commits:0,resize_end_commits:0,egl_session})
     }
     fn origins(&self,core:&Core)->Result<Vec<supra_window::input::Origin>,String> {
         core.coordinator().stacking().iter().map(|&window|{
@@ -117,8 +122,12 @@ impl Scene {
             placements.push(Placed{x:origin.position.x.try_into().map_err(|_|"invalid x")?,y:origin.position.y.try_into().map_err(|_|"invalid y")?,
                 snapshot:Snapshot{window:id,generation:surface.generation(),state:surface.current(),content:content.clone()}});
         }
-        let egl=std::env::var_os("SUPRA_LAB_EGL_WORKER").map(|worker|
-            super::egl::render(std::path::Path::new(&worker),&self.out,self.frames+1,&placements)).transpose()?;
+        let egl=if let Some(session)=self.egl_session.as_mut(){
+            Some(session.render(self.frames+1,&placements)?)
+        }else{
+            std::env::var_os("SUPRA_LAB_EGL_WORKER").map(|worker|
+                super::egl::render(std::path::Path::new(&worker),&self.out,self.frames+1,&placements)).transpose()?
+        };
         self.frame.update(placements).map_err(|e|format!("{e:?}"))?;
         self.frames+=1;
         let filename=format!("frame-{}.rgba",self.frames);
@@ -141,7 +150,7 @@ impl Scene {
         if changed {self.render(core)?;}
         Ok(())
     }
-    pub(super) fn finish(&self)->Result<(),String> {
+    pub(super) fn finish(&mut self)->Result<(),String> {
         let frames=if self.activation{9}else if self.seat.is_some(){8}else{7};
         if self.activation && self.activation_commits!=4{return Err("missing activation state commits".into());}
         if self.interactive && (self.resize_commits,self.resize_end_commits)!=(1,1){return Err("missing interactive resize commits".into());}
@@ -149,6 +158,7 @@ impl Scene {
         if self.commits!=4 || self.frames!=frames || !self.roles.is_empty() || !self.content.is_empty() || self.budget.used()!=0 {
             return Err(format!("unexpected XDG final state: commits={} frames={} roles={} bytes={}",self.commits,self.frames,self.roles.len(),self.budget.used()));
         }
+        if let Some(session)=self.egl_session.as_mut(){session.finish()?;emit(format!("EGL_SESSION_CLEAN {frames}"));}
         emit(format!("XDG_CLEAN 4 {frames} 0"));Ok(())
     }
 }

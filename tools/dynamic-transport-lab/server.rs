@@ -212,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if focus {seat::global(&handle);}
     let mut state = State {
         core: AsyncCoordinator::new(8, 8), live: Vec::new(), accepted: 0, imported: 0, resize, interactive,
-        xdg: output.map(|p| xdg::Scene::new(p.into(),focus,host_focus,keyboard,activation,interactive)), wire_buffers: BTreeMap::new(),
+        xdg: output.map(|p| xdg::Scene::new(p.into(),focus,host_focus,keyboard,activation,interactive)).transpose()?, wire_buffers: BTreeMap::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(if output_mode(&state) { 120 } else { 30 });
     emit("READY".to_owned());
@@ -248,7 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if state.imported != 4 || state.core.retained_buffers() != 0 || state.core.active_uses() != 0 {
         return Err("unexpected final canonical counts".into());
     }
-    if let Some(scene) = state.xdg.as_ref() { scene.finish()?; }
+    if let Some(scene) = state.xdg.as_mut() { scene.finish()?; }
     emit("CLEAN 3 4 0".to_owned());
     Ok(())
 }

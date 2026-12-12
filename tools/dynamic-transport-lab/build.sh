@@ -58,7 +58,7 @@ wayland-scanner client-header "$xml" "$work/xdg-shell-client.h"
 wayland-scanner private-code "$xml" "$work/xdg-shell.c"
 cc -std=c11 -Wall -Wextra -Werror -DXDG_FIXTURE -DSUPRA_KEYBOARD_LAB -I"$work" -Itools/nested-output-lab "$lab/client.c" "$work/xdg-shell.c" tools/nested-output-lab/keyboard_client.c $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work/xdg-client"
 server="$work/probe/target/debug/supra-dynamic-transport-lab"
-if [[ "${2:-}" != egl ]]; then
+if [[ "${2:-}" != egl && "${2:-}" != egl-persistent ]]; then
     python3 "$lab/run.py" "$server" "$work/client" "$out/transport"
     python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/xdg" xdg
 fi
@@ -69,11 +69,12 @@ cc -std=c11 -Wall -Wextra -Werror -DSUPRA_DYNAMIC_OUTPUT -I"$work" \
     tools/nested-output-lab/client.c \
     "$work/xdg-shell.c" $(pkg-config --cflags --libs wayland-client) -o "$work/outer-client"
 dpkg-query -W weston libwayland-dev wayland-protocols python3-pil > "$out/outer-versions.txt"
-if [[ "${2:-}" = egl ]]; then
+if [[ "${2:-}" = egl || "${2:-}" = egl-persistent ]]; then
     cc -std=c11 -Wall -Wextra -Werror tools/egl-lab/compose.c $(pkg-config --cflags --libs egl glesv2) -o "$work/egl-compose"
     export SUPRA_LAB_EGL_WORKER="$work/egl-compose" EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+    if [[ "${2:-}" = egl-persistent ]]; then export SUPRA_LAB_EGL_PERSISTENT=1; fi
     /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-egl-resize" host-resize "$work/outer-client"
-    /usr/bin/python3 tools/egl-lab/dynamic_evidence.py "$out/live-egl-resize"
+    /usr/bin/python3 tools/egl-lab/dynamic_evidence.py "$out/live-egl-resize" "$2"
     exit 0
 fi
 /usr/bin/python3 "$lab/run.py" "$server" "$work/xdg-client" "$out/live-output" xdg "$work/outer-client"
