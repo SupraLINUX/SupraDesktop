@@ -1,7 +1,7 @@
 //! Disposable synthetic seat: canonical input policy, real wl_pointer events.
 use std::{collections::BTreeMap,fs::File,sync::Arc};
 use super::{State,Connection,emit,keyboard::KeySeat};
-use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{Origin,Point,pointer::{Pointer,Event},resize::{Resize,Edge,Limits,Geometry}}};
+use supra_window::{Size,WindowId,async_commit::AsyncCoordinator,input::{hit_test,Origin,Point,pointer::{Pointer,Event},resize::{Resize,Edge,Limits,Geometry}}};
 use wayland_server::{Client,DataInit,Dispatch,DisplayHandle,GlobalDispatch,New,Resource,
     backend::ClientId as WireClientId,protocol::{wl_seat,wl_pointer,wl_surface,wl_keyboard}};
 type Core=AsyncCoordinator<Arc<File>>;
@@ -58,10 +58,16 @@ impl Seat {
     }
     fn motion(&mut self,core:&Core,origins:&[Origin],p:Point)->Result<(),String>{
         let events=self.policy.motion(core.coordinator(),OUTPUT,origins,p).map_err(|e|format!("{e:?}"))?;
+        if self.resize.as_ref().is_some_and(|r|r.active_window().is_some()){
+            // The canonical pointer still tracks physical input and implicit
+            // press identity; the operation owns delivery until release.
+            return Ok(());
+        }
         self.deliver(events)
     }
     fn button(&mut self,core:&Core,origins:&[Origin],pressed:bool)->Result<(),String>{
         let events=self.policy.button(core.coordinator(),OUTPUT,origins,272,pressed).map_err(|e|format!("{e:?}"))?;
+        if self.resize.as_ref().is_some_and(|r|r.active_window().is_some()){return Ok(());}
         self.deliver(events)
     }
     fn focus(&mut self,core:&mut Core,origins:&[Origin],p:Point)->Result<(),String>{
@@ -71,14 +77,26 @@ impl Seat {
         if let Some(keyboard)=self.keyboard.as_mut(){keyboard.sync(core.coordinator(),&self.surfaces,&mut self.serial)?;}
         Ok(())
     }
-    pub(super) fn request_resize(&mut self,core:&Core,origins:&[Origin],window:WindowId,serial:u32)->bool{
-        let Some(resize)=self.resize.as_mut() else{return false};
-        let Some(origin)=origins.iter().find(|o|o.window==window) else{return false};
-        resize.begin(&self.policy,core.coordinator(),window,serial,origin.position,Edge::Right,
-            Limits{min:Size{width:16,height:32},max:Size{width:64,height:32}}).is_ok()
+    pub(super) fn request_resize(&mut self,core:&Core,origins:&[Origin],window:WindowId,serial:u32)->Result<bool,String>{
+        let Some(resize)=self.resize.as_mut() else{return Ok(false)};
+        let Some(origin)=origins.iter().find(|o|o.window==window) else{return Ok(false)};
+        if resize.begin(&self.policy,core.coordinator(),window,serial,origin.position,Edge::Right,
+            Limits{min:Size{width:16,height:32},max:Size{width:64,height:32}}).is_err(){return Ok(false);}
+        // XDG interactive resize transfers device focus to the compositor.
+        // Do not abandon the canonical initiating press: its release ends
+        // the operation, and the next hit-test restores normal delivery.
+        self.deliver(vec![Event::Leave(window)])?;
+        Ok(true)
     }
-    pub(super) fn resize_end(&mut self,core:&Core)->Option<WindowId>{
-        self.resize.as_mut()?.sync(&self.policy,core.coordinator())
+    pub(super) fn resize_end(&mut self,core:&Core,origins:&[Origin])->Result<Option<WindowId>,String>{
+        let ended=self.resize.as_mut().and_then(|r|r.sync(&self.policy,core.coordinator()));
+        if ended.is_some(){
+            let p=self.policy.position().ok_or("missing resize end position")?;
+            if let Some(hit)=hit_test(core.coordinator(),OUTPUT,origins,p).map_err(|e|format!("{e:?}"))?{
+                self.deliver(vec![Event::Enter(hit)])?;
+            }
+        }
+        Ok(ended)
     }
     pub(super) fn resize_suggestion(&self,core:&Core)->Result<Option<(WindowId,Geometry)>,String>{
         let Some(resize)=self.resize.as_ref() else{return Ok(None)};

@@ -49,7 +49,7 @@ impl Scene {
         }
         if self.interactive {
             let seat=self.seat.as_mut().ok_or("missing resize seat")?;
-            let ended=seat.resize_end(core);
+            let ended=seat.resize_end(core,&origins)?;
             let suggestion=if command.starts_with("host M "){seat.resize_suggestion(core)?}else{None};
             if let Some(id)=ended{
                 let size=core.coordinator().window(id).and_then(|w|w.committed()).ok_or("ended resize window not mapped")?;
@@ -104,9 +104,9 @@ impl Scene {
         emit(format!("INTERACTIVE_OFFER {} {} {} {} {}",d.ordinal,self.serial,old.width,size.width,u8::from(resizing)));
         Ok(())
     }
-    fn request_resize(&mut self,core:&Core,d:Surface,serial:u32)->bool{
-        let Ok(origins)=self.origins(core) else{return false};
-        self.seat.as_mut().is_some_and(|seat|seat.request_resize(core,&origins,d.window,serial))
+    fn request_resize(&mut self,core:&Core,d:Surface,serial:u32)->Result<bool,String>{
+        let origins=self.origins(core)?;
+        self.seat.as_mut().ok_or("missing seat")?.request_resize(core,&origins,d.window,serial)
     }
     fn render(&mut self,core:&Core)->Result<(),String> {
         let mut placements=Vec::new();
@@ -239,8 +239,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel,Surface> for State {
                     r.post_error(xdg_toplevel::Error::InvalidResizeEdge,"invalid resize edge");
                     return;
                 }
-                let accepted=valid_seat&&edges==WEnum::Value(xdg_toplevel::ResizeEdge::Right)&&
-                    s.xdg.as_mut().unwrap().request_resize(&s.core,*d,serial);
+                let accepted=if valid_seat&&edges==WEnum::Value(xdg_toplevel::ResizeEdge::Right){
+                    match s.xdg.as_mut().unwrap().request_resize(&s.core,*d,serial){
+                        Ok(value)=>value,
+                        Err(e)=>{r.post_error(0u32,e);return;}
+                    }
+                }else{false};
                 emit(format!("INTERACTIVE_REQUEST {} {} {}",d.ordinal,serial,u8::from(accepted)));
             }
             _=>r.post_error(0u32,"unsupported toplevel request"),

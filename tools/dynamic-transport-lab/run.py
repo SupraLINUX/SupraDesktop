@@ -279,7 +279,8 @@ if xdg:
         if interactive:
             report.update(schema=9,interactive_right_edge_resize_verified=True,
                           actual_committed_width=48,old_size_until_commit_verified=True,
-                          invalid_and_reused_serials_rejected=True,resize_end_state_commit_verified=True)
+                          invalid_and_reused_serials_rejected=True,resize_end_state_commit_verified=True,
+                          resize_device_focus_transferred_verified=True)
         if resize:
             report.update(schema=4,resize_configure_ack_verified=True,
                           old_size_until_commit_verified=True,actual_committed_width=48,

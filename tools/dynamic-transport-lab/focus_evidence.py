@@ -10,8 +10,9 @@ def verify_focus(out,lines,host=False,activation=False,interactive=False):
     global_order=["1 E 8 8","1 B 272 1","1 M 80 8","1 B 272 0","1 L",
                   "2 E 48 8","2 B 272 1","2 B 272 0","3 E 8 8","3 B 272 1","3 B 272 0"]
     if interactive:
-        expected["b"].insert(2,"M 32 8")
-        global_order.insert(global_order.index("2 B 272 0"),"2 M 32 8")
+        expected["b"]=["E 48 8","B 272 1","L","E 32 8"]
+        i=global_order.index("2 B 272 0")
+        global_order[i:i+1]=["2 L","2 E 32 8"]
     if [x.removeprefix("POINTER ") for x in lines if x.startswith("POINTER ")]!=global_order:
         raise ValueError("unexpected pointer delivery order")
     for ordinal,(name,wanted) in enumerate(expected.items(),1):

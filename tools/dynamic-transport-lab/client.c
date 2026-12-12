@@ -46,8 +46,6 @@ static void button(void*d,struct wl_pointer*p,uint32_t serial,uint32_t time,uint
             xdg_toplevel_resize(top,seat,serial-1,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
             xdg_toplevel_resize(top,seat,serial,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
             xdg_toplevel_resize(top,seat,serial,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
-        }else{
-            xdg_toplevel_resize(top,seat,resize_press,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
         }
     }
 }
@@ -198,6 +196,11 @@ int main(int argc, char **argv) {
 #ifdef XDG_FIXTURE
             if(getenv("SUPRA_LAB_INTERACTIVE")&&wl_display_roundtrip(display)<0)return 21;
             if(state_dirty){
+                if(getenv("SUPRA_LAB_INTERACTIVE")){
+                    /* Replay the original press only after the final non-resizing
+                     * configure: the operation consumed the actual release. */
+                    xdg_toplevel_resize(top,seat,resize_press,XDG_TOPLEVEL_RESIZE_EDGE_RIGHT);
+                }
                 wl_surface_commit(surface);state_dirty=0;
                 if(wl_display_roundtrip(display)<0)return 20;
                 if(getenv("SUPRA_LAB_INTERACTIVE"))fprintf(stderr,"SUPRA_RESIZE_END_COMMIT %d\n",suggested_width);
