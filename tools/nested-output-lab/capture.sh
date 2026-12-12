@@ -2,7 +2,7 @@
 # Private, synthetic CI output only. This script is not a desktop feature.
 set -euo pipefail
 out=$(realpath "$1")
-case "$2" in 0|1|2|3|4|5|6|7|8) ;; *) exit 1 ;; esac
+case "$2" in 0|1|2|3|4|5|6|7|8|9) ;; *) exit 1 ;; esac
 test "$WAYLAND_DISPLAY" = supra-optical-output
 test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
 test "$(stat -c %a "$XDG_RUNTIME_DIR")" = 700
