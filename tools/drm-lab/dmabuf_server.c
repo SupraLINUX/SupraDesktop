@@ -90,6 +90,8 @@ static void make_buffer(struct wl_client *c,struct wl_resource *r,uint32_t id,in
         printf("SUPRA_DMABUF_REJECT=%s:6\n",case_name(lab->mode));
         wl_resource_post_error(r,ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS,"invalid fixture bounds");return;
     }
+    if(getenv("SUPRA_LAB_EGL_LEASE")&&has_xdg(lab->mode)&&
+       (p->stride!=WIDTH*4u||end!=WIDTH*HEIGHT*4u))goto import_failed;
     struct drm_prime_handle in={.fd=p->fd};
     if(drm_call(lab->drm,DRM_IOCTL_PRIME_FD_TO_HANDLE,&in)<0||!in.handle)goto import_failed;
     if(!close_gem(lab->drm,in.handle))goto import_failed;

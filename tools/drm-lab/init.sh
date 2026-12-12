@@ -22,12 +22,15 @@ for attempt in 1 2 3 4 5; do
         rc=$?
         case "$rc" in
             0)
-                if test -x /dmabuf; then
-                    /dmabuf "$node" || finish FAIL
-                fi
                 if test -x /egl-dmabuf; then
                     export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
                     export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+                fi
+                if test -f /egl-lease-mode; then export SUPRA_LAB_EGL_LEASE=1; fi
+                if test -x /dmabuf; then
+                    /dmabuf "$node" || finish FAIL
+                fi
+                if test -x /egl-dmabuf && ! test -f /egl-lease-mode; then
                     /egl-dmabuf "$node"
                     rc=$?
                     case "$rc" in 0) ;; 77) finish BLOCKED;; *) finish FAIL;; esac

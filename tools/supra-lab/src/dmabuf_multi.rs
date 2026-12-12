@@ -57,7 +57,17 @@ pub fn run(args:impl Iterator<Item=OsString>)->io::Result<()> {
         let status=Command::new("/dmabuf").arg("--read-lease").arg(n.to_string()).arg(mode)
             .stdin(Stdio::from(fd.try_clone()?)).stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log.try_clone()?)).status()?;
-        require(status.success(),"actual DMA-BUF read failed")
+        require(status.success(),"actual DMA-BUF read failed")?;
+        if std::env::var_os("SUPRA_LAB_EGL_LEASE").is_some(){
+            // stdout is the B DMA-BUF, stderr is the control socket;
+            // pass the actual serial log explicitly to the renderer.
+            require(n==8192,"unsupported EGL multi extent")?;
+            let status=Command::new("/egl-dmabuf").arg("--lease").arg(mode)
+                .stdin(Stdio::from(fd.try_clone()?)).stdout(Stdio::from(log.try_clone()?))
+                .stderr(Stdio::from(log.try_clone()?)).status()?;
+            require(status.success(),"actual EGL multi lease failed")?;
+        }
+        Ok(())
     };
     read(la.backing(),*na,"multi-a",&log)?;
     require(checked(core.complete(la))?==Completion::Release{client:a,object:*ba,buffer:ida}

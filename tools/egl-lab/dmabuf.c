@@ -44,10 +44,18 @@ static GLuint shader(GLenum kind,const char *text){
     GLint ok;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);require(ok,"shader");return s;
 }
 int main(int argc,char **argv){
-    require(argc==2,"private virtio node required");
-    int producer=open(argv[1],O_RDWR|O_CLOEXEC);require(producer>=0,"DRM open");
-    char name[64]={0};struct drm_version version={.name_len=sizeof name-1,.name=name};
-    require(drm_call(producer,DRM_IOCTL_VERSION,&version)==0&&!strcmp(name,"virtio_gpu"),"virtio device identity");
+    int lease=argc==3&&!strcmp(argv[1],"--lease");
+    require(lease||argc==2,"private virtio node or inherited fixture lease required");
+    const char *mode=lease?argv[2]:NULL;
+    if(lease)require(!strcmp(mode,"xdg-lease")||!strcmp(mode,"explicit-sync")||
+        !strcmp(mode,"persistent-1")||!strcmp(mode,"persistent-2")||
+        !strcmp(mode,"multi-a")||!strcmp(mode,"multi-b"),"lease fixture mode");
+    int producer=-1;
+    if(!lease){
+        producer=open(argv[1],O_RDWR|O_CLOEXEC);require(producer>=0,"DRM open");
+        char name[64]={0};struct drm_version version={.name_len=sizeof name-1,.name=name};
+        require(drm_call(producer,DRM_IOCTL_VERSION,&version)==0&&!strcmp(name,"virtio_gpu"),"virtio device identity");
+    }
     EGLDisplay display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint major,minor;
     if(display==EGL_NO_DISPLAY||!eglInitialize(display,&major,&minor))return blocked("EGL initialization");
@@ -71,9 +79,15 @@ int main(int argc,char **argv){
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target=(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     require(create&&destroy&&target,"extension functions");
     struct drm_mode_create_dumb dumb={.width=W,.height=H,.bpp=32};
+    struct drm_prime_handle prime={.fd=-1};
+    if(lease){
+        prime.fd=STDIN_FILENO;dumb.pitch=W*4;dumb.size=W*H*4;
+        require(lseek(prime.fd,0,SEEK_END)==(off_t)dumb.size&&lseek(prime.fd,0,SEEK_SET)==0,"exact inherited fixture extent");
+        printf("SUPRA_EGL_LEASE_BEGIN=%s\n",mode);
+    }else{
     require(drm_call(producer,DRM_IOCTL_MODE_CREATE_DUMB,&dumb)==0,"dumb");
     require(dumb.pitch>=W*4&&dumb.pitch<=4096&&dumb.size>=(uint64_t)dumb.pitch*H&&dumb.size<=8*1024*1024,"layout");
-    struct drm_prime_handle prime={.handle=dumb.handle,.flags=DRM_CLOEXEC|DRM_RDWR,.fd=-1};
+    prime.handle=dumb.handle;prime.flags=DRM_CLOEXEC|DRM_RDWR;
     require(drm_call(producer,DRM_IOCTL_PRIME_HANDLE_TO_FD,&prime)==0&&prime.fd>=0,"PRIME export");
     unsigned char *map=mmap(NULL,(size_t)dumb.size,PROT_READ|PROT_WRITE,MAP_SHARED,prime.fd,0);
     require(map!=MAP_FAILED,"map");
@@ -89,18 +103,21 @@ int main(int argc,char **argv){
     }
     access.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;
     require(drm_call(prime.fd,DMA_BUF_IOCTL_SYNC,&access)==0&&munmap(map,(size_t)dumb.size)==0,"CPU sync end");
+    }
     EGLint attrs[]={EGL_WIDTH,W,EGL_HEIGHT,H,EGL_LINUX_DRM_FOURCC_EXT,DRM_FORMAT_XRGB8888,
         EGL_DMA_BUF_PLANE0_FD_EXT,prime.fd,EGL_DMA_BUF_PLANE0_OFFSET_EXT,0,EGL_DMA_BUF_PLANE0_PITCH_EXT,(EGLint)dumb.pitch,EGL_NONE};
     EGLImageKHR image=create(display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attrs);
     if(image==EGL_NO_IMAGE_KHR){
         EGLint error=eglGetError();printf("SUPRA_EGL_DMABUF_IMPORT_ERROR=0x%x\n",error);
-        close(prime.fd);close(producer);
+        close(prime.fd);if(producer>=0)close(producer);
         return blocked("linear virtio PRIME image import not supported");
     }
     /* EGL retains its own reference, never transfers ownership of the FD. */
     require(close(prime.fd)==0,"close producer dma-buf");
-    struct drm_gem_close gem={.handle=dumb.handle};
-    require(drm_call(producer,DRM_IOCTL_GEM_CLOSE,&gem)==0&&close(producer)==0,"retire producer");
+    if(!lease){
+        struct drm_gem_close gem={.handle=dumb.handle};
+        require(drm_call(producer,DRM_IOCTL_GEM_CLOSE,&gem)==0&&close(producer)==0,"retire producer");
+    }
     GLuint source;glGenTextures(1,&source);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,source);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     target(GL_TEXTURE_2D,image);require(glGetError()==GL_NO_ERROR,"bind EGLImage");
@@ -116,7 +133,8 @@ int main(int argc,char **argv){
     GLenum waited=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ull);
     require(waited==GL_ALREADY_SIGNALED||waited==GL_CONDITION_SATISFIED,"fence wait");glDeleteSync(fence);
     unsigned char pixels[W*H*4];glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,pixels);require(glGetError()==GL_NO_ERROR,"readback");
-    printf("SUPRA_EGL_DMABUF_PIXELS=");
+    if(lease)printf("SUPRA_EGL_LEASE_PIXELS=%s:",mode);
+    else printf("SUPRA_EGL_DMABUF_PIXELS=");
     for(size_t i=0;i<sizeof pixels;i++)printf("%02x",pixels[i]);
     putchar('\n');
     glBindTexture(GL_TEXTURE_2D,0);glDeleteTextures(1,&source);
@@ -124,6 +142,7 @@ int main(int argc,char **argv){
     glBindVertexArray(0);glDeleteVertexArrays(1,&vao);glUseProgram(0);glDeleteProgram(prog);
     require(glGetError()==GL_NO_ERROR,"cleanup");
     require(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)&&eglDestroySurface(display,surf)&&eglDestroyContext(display,ctx)&&eglTerminate(display),"EGL cleanup");
-    printf("SUPRA_EGL_DMABUF_COMPLETE=%u:%u:%u\n",dumb.pitch,W*H,1u);
+    if(lease)printf("SUPRA_EGL_LEASE_COMPLETE=%s:%u:%u:%u\n",mode,dumb.pitch,W*H,1u);
+    else printf("SUPRA_EGL_DMABUF_COMPLETE=%u:%u:%u\n",dumb.pitch,W*H,1u);
     return 0;
 }

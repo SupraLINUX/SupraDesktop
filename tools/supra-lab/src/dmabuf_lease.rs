@@ -69,11 +69,16 @@ pub fn run(mut args: impl Iterator<Item=OsString>) -> io::Result<()> {
     // canonical lease can complete. No GPU submission or fence implied.
     let read_mode=if persistent {format!("persistent-{round}")} else {mode.clone()};
     let mut command=Command::new("/dmabuf");
-    command.arg("--read-lease").arg(bytes.to_string()).arg(read_mode)
+    command.arg("--read-lease").arg(bytes.to_string()).arg(&read_mode)
         .stdin(Stdio::from(lease.backing().try_clone()?));
     if persistent { command.stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?)); }
     let reader=command.status()?;
     if !reader.success() { return Err(io::Error::other("DMA-BUF consumer failed")); }
+    // Only the isolated integrated EGL lane opts in. Render from the
+    // same owned backing after CPU validation and before canonical release.
+    if std::env::var_os("SUPRA_LAB_EGL_LEASE").is_some(){
+        consume_egl(lease.backing(),&read_mode,*bytes,persistent)?;
+    }
     let disposition=checked(core.complete(lease))?;
     if disposition!=(Completion::Release{client,object:*object,buffer}) || core.active_uses()!=0 {
         return Err(io::Error::other("unexpected release disposition"));
@@ -97,5 +102,17 @@ pub fn run(mut args: impl Iterator<Item=OsString>) -> io::Result<()> {
     } else {
         println!("SUPRA_DMABUF_RUST_RELEASE={mode}:{object}");
     }
+    Ok(())
+}
+
+/// Private fixture: the transport independently verifies a packed linear
+/// XRGB8888 64x32 allocation before the Rust lease is registered.
+pub(crate) fn consume_egl(fd:&OwnedFd,mode:&str,bytes:u32,serial_log:bool)->io::Result<()>{
+    if bytes!=8192{return Err(io::Error::other("unsupported EGL lease extent"));}
+    let mut command=Command::new("/egl-dmabuf");
+    command.arg("--lease").arg(mode).stdin(Stdio::from(fd.try_clone()?));
+    if serial_log{command.stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?));}
+    let status=command.status()?;
+    if !status.success(){return Err(io::Error::other("EGL lease consumption failed"));}
     Ok(())
 }
