@@ -256,7 +256,7 @@ fn interactive_resize_authorization_is_one_shot_and_bound_to_live_press() {
     assert_eq!(r.begin(&p,c,a,7,point(0,0),Edge::Right,limits),Err(ResizeError::Busy));
     p.motion(c,OUTPUT,&origins,point(15,2)).unwrap();
     assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(0,0),size:Size{width:16,height:6}}));
-    assert_eq!(c.mapped_size(a),Some(Size{width:8,height:6}));
+    assert_eq!(input::SceneView::mapped_size(c,a),Some(Size{width:8,height:6}));
     p.button(c,OUTPUT,&origins,273,true).unwrap();
     p.button(c,OUTPUT,&origins,272,false).unwrap();
     assert_eq!(r.sync(&p,c),Some(a));
@@ -301,7 +301,7 @@ fn interactive_resize_edges_anchor_and_clamp_without_mutating_scene() {
             p.motion(c,OUTPUT,&origins,point(i64::MIN+4,i64::MIN+4)).unwrap();
             assert_eq!(r.suggestion(&p,c).unwrap(),Some(Geometry{origin:point(-4,-2),size:Size{width:16,height:12}}));
         }
-        assert_eq!(c.mapped_size(a),Some(Size{width:8,height:6}));
+        assert_eq!(input::SceneView::mapped_size(c,a),Some(Size{width:8,height:6}));
         p.retire(a);r.retire(a);
         assert_eq!(r.active_window(),None);
     }
