@@ -1,6 +1,6 @@
 //! Private f64 optical reference with synthetic (not calibrated) materials.
 use std::{fs,io,path::Path};
-use supra_glass::{blur::gaussian,material::Material};
+use supra_glass::{blur::{gaussian,gaussian_kernel},material::Material};
 use supra_geometry::{Corner,RoundedRect};
 const W:usize=96;
 const H:usize=32;
@@ -62,6 +62,17 @@ pub fn write(out:&Path)->io::Result<()>{
                 for value in rgb{expected.extend_from_slice(&value.to_le_bytes());}
             }
             let stem=format!("material-{kind}-{variant}");
+            // Integrated worker receives weights, parameters, original and geometry only.
+            // The CPU-filtered texture remains exclusively in the older reference fixture.
+            let weights=gaussian_kernel(sigma).expect("kernel");
+            let mut pipeline=Vec::new();
+            pipeline.extend_from_slice(&(weights.len() as u32).to_le_bytes());
+            for weight in weights {pipeline.extend_from_slice(&(weight as f32).to_le_bytes());}
+            let header=13*4;
+            let plane=W*H*4*4;
+            pipeline.extend_from_slice(&raw[..header+plane]);
+            pipeline.extend_from_slice(&raw[header+2*plane..]);
+            fs::write(out.join(format!("{stem}.pipeline.bin")),pipeline)?;
             fs::write(out.join(format!("{stem}.bin")),raw)?;
             fs::write(out.join(format!("{stem}.f64")),expected)?;
         }

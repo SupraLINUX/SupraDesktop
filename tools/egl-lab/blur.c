@@ -25,14 +25,8 @@ static GLuint texture(const float *pixels){
     require(glGetError()==GL_NO_ERROR,"float texture");return t;
 }
 static const char *vs="#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0,1);}";
-static const char *fs="#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;"
-    "uniform sampler2D source;uniform int radius;uniform ivec2 direction;uniform float weights[73];"
-    "layout(location=0) out vec4 pixel;"
-    "void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec3 value=vec3(0.0);"
-    "for(int i=-36;i<=36;i++){if(i < -radius || i > radius)continue;"
-    "ivec2 q=clamp(p+i*direction,ivec2(0),textureSize(source,0)-ivec2(1));"
-    "value+=texelFetch(source,q,0).rgb*weights[i+radius];}"
-    "pixel=vec4(clamp(value,0.0,1.0),1.0);}";
+#include "gaussian_shader.h"
+
 int main(int argc,char **argv){
     require(argc>=3&&argc<=33&&argc%2==1,"input/output pairs");
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);EGLint major,minor;
@@ -48,7 +42,7 @@ int main(int argc,char **argv){
     fprintf(stderr,"BLUR_RENDERER %s\n",renderer);
     const char *ext=(const char*)glGetString(GL_EXTENSIONS);
     require(ext&&strstr(ext,"GL_EXT_color_buffer_float"),"FP32 color attachment");
-    GLuint v=shader(GL_VERTEX_SHADER,vs),s=shader(GL_FRAGMENT_SHADER,fs),prog=glCreateProgram();
+    GLuint v=shader(GL_VERTEX_SHADER,vs),s=shader(GL_FRAGMENT_SHADER,gaussian_fs),prog=glCreateProgram();
     glAttachShader(prog,v);glAttachShader(prog,s);glLinkProgram(prog);
     GLint linked=0;glGetProgramiv(prog,GL_LINK_STATUS,&linked);require(linked,"link");
     glDeleteShader(v);glDeleteShader(s);glUseProgram(prog);
