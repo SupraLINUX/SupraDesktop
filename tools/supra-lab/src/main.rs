@@ -24,6 +24,13 @@ fn main() -> io::Result<()> {
         let dir=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
         return supra_lab::nested_output::run(&helper,&dir);
     }
+    if first=="--egl-live-optical-reference" {
+        let input=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing live input"))?);
+        let output=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
+        let number=args.next().and_then(|n|n.to_str().and_then(|s|s.parse::<usize>().ok())).ok_or_else(||io::Error::other("invalid frame number"))?;
+        if args.next().is_some(){return Err(io::Error::other("unexpected live optical argument"));}
+        return egl_material_fixture::write_live(&input,&output,number);
+    }
     if first=="--egl-material-reference" {
         let output=PathBuf::from(args.next().ok_or_else(||io::Error::other("missing output directory"))?);
         if args.next().is_some(){return Err(io::Error::other("unexpected material argument"));}

@@ -2,7 +2,7 @@ name: Supra EGL candidate API and dynamic composition
 on:
   push:
     branches: ['research/m01-graphics-validation']
-    paths: ['tools/egl-lab/**', 'tools/drm-lab/**', 'tools/supra-lab/src/dmabuf_*.rs', 'tools/dynamic-transport-lab/**', 'crates/supra-window/**', 'crates/supra-render-cpu/**', 'crates/supra-glass/**', 'crates/supra-geometry/**', 'tools/supra-lab/src/egl_*_fixture.rs', '.github/workflows/egl-lab.yml']
+    paths: ['tools/egl-lab/**', 'tools/drm-lab/**', 'tools/supra-lab/src/dmabuf_*.rs', 'tools/dynamic-transport-lab/**', 'crates/supra-window/**', 'crates/supra-render-cpu/**', 'crates/supra-glass/**', 'crates/supra-geometry/**', 'tools/supra-lab/src/egl_*_fixture.rs', 'tools/supra-lab/src/main.rs', '.github/workflows/egl-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -215,5 +215,26 @@ jobs:
         if: always()
         with:
           name: supraglass-egl-integrated
+          path: evidence/
+          retention-days: 7
+
+  live-optical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private API and transport tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libwayland-dev wayland-protocols weston python3-pil xvfb xdotool libxkbcommon-dev
+          rustup toolchain install 1.88.0 --profile minimal
+      - name: Apply integrated optical passes to live Wayland scene before each host capture
+        run: bash tools/dynamic-transport-lab/build.sh evidence egl-optical
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-live-optical
           path: evidence/
           retention-days: 7

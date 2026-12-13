@@ -36,6 +36,7 @@ class LiveOutput:
         self.forwarded=[]
         self.anchor=None
         if host_input and frames not in (8,9): raise ValueError("host input requires eight frames")
+        self.optical = os.environ.get("SUPRA_LAB_LIVE_OPTICAL_WORKER")
         self.number = 0
         self.finished = False
 
@@ -142,6 +143,9 @@ class LiveOutput:
         data = (self.out/f"frame-{number}.rgba").read_bytes()
         if len(data)!=96*32*4 or any(a!=255 for a in data[3::4]):
             raise ValueError("invalid opaque composed frame")
+        if self.optical:
+            from live_optical import render
+            data = render(self.out, number, self.optical, os.environ["SUPRA_LAB_LIVE_OPTICAL_REFERENCE"])
         if self.held:
             self.send(b"A")
             self.held=False
@@ -260,8 +264,9 @@ def verify_readback(out,frames=7,host_input=False):
     # The two-overlapping-window frame gives a nonuniform anchor; locate
     # it independently, then require identical geometry for the entire
     # live sequence, including the otherwise ambiguous final black frame.
+    prefix="optical-frame" if os.environ.get("SUPRA_LAB_LIVE_OPTICAL_WORKER") else "frame"
     with Image.open(out/"host-frame-2.png") as host:
-        anchor=Image.frombytes("RGBA",(96,32),(out/"frame-2.rgba").read_bytes())
+        anchor=Image.frombytes("RGBA",(96,32),(out/f"{prefix}-2.rgba").read_bytes())
         x,y=locate(host,anchor)
     results=[]
     for n in range(1,frames+1):
@@ -269,7 +274,7 @@ def verify_readback(out,frames=7,host_input=False):
             if host.format!="PNG" or host.size!=(800,600):
                 raise ValueError("invalid independent capture")
             actual=host.convert("RGB").crop((x,y,x+96,y+32)).tobytes()
-        expected=Image.frombytes("RGBA",(96,32),(out/f"frame-{n}.rgba").read_bytes()).convert("RGB").tobytes()
+        expected=Image.frombytes("RGBA",(96,32),(out/f"{prefix}-{n}.rgba").read_bytes()).convert("RGB").tobytes()
         if actual!=expected:
             raise ValueError(f"outer readback mismatch in frame {n}")
         results.append({"frame":n,"x":x,"y":y,"pixels":96*32,
