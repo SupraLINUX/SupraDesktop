@@ -37,6 +37,7 @@ class LiveOutput:
         self.anchor=None
         if host_input and frames not in (8,9): raise ValueError("host input requires eight frames")
         self.optical = os.environ.get("SUPRA_LAB_LIVE_OPTICAL_WORKER")
+        self.optical_session = None
         self.number = 0
         self.finished = False
 
@@ -116,6 +117,9 @@ class LiveOutput:
                         raise RuntimeError("host keymap unavailable")
                     time.sleep(.02)
                 if not (self.out/"host.keymap").is_file(): raise ValueError("missing keymap capture")
+            if self.optical and os.environ.get("SUPRA_LAB_OPTICAL_PERSISTENT") == "1":
+                from live_optical import OpticalSession
+                self.optical_session = OpticalSession(self.optical, self.out)
             return self
         except BaseException:
             self.__exit__(None,None,None)
@@ -145,7 +149,7 @@ class LiveOutput:
             raise ValueError("invalid opaque composed frame")
         if self.optical:
             from live_optical import render
-            data = render(self.out, number, self.optical, os.environ["SUPRA_LAB_LIVE_OPTICAL_REFERENCE"])
+            data = render(self.out, number, self.optical, os.environ["SUPRA_LAB_LIVE_OPTICAL_REFERENCE"], self.optical_session)
         if self.held:
             self.send(b"A")
             self.held=False
@@ -228,9 +232,13 @@ class LiveOutput:
         self.trace.flush()
         if self.weston.poll() is not None:
             raise RuntimeError("outer compositor died")
+        if self.optical_session is not None:
+            self.optical_session.finish()
         self.finished=True
 
     def __exit__(self,typ,value,tb):
+        if self.optical_session is not None:
+            self.optical_session.close()
         for p in (self.host,self.weston):
             if p is not None:
                 if p.poll() is None:

@@ -6,6 +6,7 @@ The f64 reference is computed before the shader output is encoded/presented.
 import hashlib
 import json
 import math
+import select
 import struct
 import subprocess
 import sys
@@ -15,7 +16,59 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "egl-lab"))
 from blur_evidence import srgb
 
 
-def render(out, number, worker, reference):
+class OpticalSession:
+    """Private eight-frame worker; bounded replies and explicit retirement."""
+    def __init__(self, worker, out):
+        self.out = out
+        self.log = (out / "optical-session.log").open("wb")
+        self.child = None
+        self.next = 1
+        try:
+            self.child = subprocess.Popen([worker, "--session", str(out)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
+            self.expect(b"READY\n")
+        except BaseException:
+            self.close()
+            raise
+
+    def expect(self, expected):
+        if not select.select([self.child.stdout], [], [], 10)[0]:
+            raise TimeoutError("optical worker reply timeout")
+        if self.child.stdout.readline(64) != expected:
+            raise RuntimeError("unexpected optical worker reply")
+
+    def command(self, text, reply):
+        self.child.stdin.write(text)
+        self.child.stdin.flush()
+        self.expect(reply)
+
+    def frame(self, number):
+        if number != self.next or not 1 <= number <= 8:
+            raise ValueError("optical sequence")
+        self.command(f"FRAME {number}\n".encode(), f"DONE {number}\n".encode())
+        self.next += 1
+        return (self.out / "optical-session.log").read_text()
+
+    def finish(self):
+        if self.next != 9:
+            raise ValueError("incomplete optical session")
+        self.command(b"STOP\n", b"CLEAN\n")
+        if self.child.wait(timeout=10) != 0:
+            raise RuntimeError("optical worker exit failed")
+        if (self.out / "optical-session.log").read_text().splitlines()[-1] != "MATERIAL_SESSION_CLEAN 8":
+            raise ValueError("missing optical cleanup")
+
+    def close(self):
+        if self.child is not None:
+            if self.child.poll() is None:
+                self.child.kill()
+                self.child.wait(timeout=5)
+            self.child.stdin.close()
+            self.child.stdout.close()
+        self.log.close()
+
+
+def render(out, number, worker, reference, session=None):
     source = out / f"frame-{number}.rgba"
     original = source.read_bytes()
     if original != (out / f"cpu-reference-{number}.rgba").read_bytes():
@@ -24,14 +77,21 @@ def render(out, number, worker, reference):
     subprocess.run([reference, "--egl-live-optical-reference", str(source), str(out), str(number)],
                    check=True, timeout=10)
     raw = out / (stem + ".f32")
-    result = subprocess.run([worker, str(out / (stem + ".pipeline.bin")), str(raw)],
-                            capture_output=True, check=True, timeout=10)
-    log = result.stderr.decode()
+    if session is None:
+        result = subprocess.run([worker, str(out / (stem + ".pipeline.bin")), str(raw)],
+                                capture_output=True, check=True, timeout=10)
+        log = result.stderr.decode()
+        sequence = [1]
+        taps = [1 if number == 8 else 13]
+    else:
+        log = session.frame(number)
+        sequence = list(range(1, number+1))
+        taps = [1 if n == 8 else 13 for n in sequence]
     (out / (stem + ".log")).write_text(log)
     if ("llvmpipe" not in log.lower() or
-        [s for s in log.splitlines() if s.startswith("MATERIAL_COMPLETE ")] != ["MATERIAL_COMPLETE 1"] or
+        [s for s in log.splitlines() if s.startswith("MATERIAL_COMPLETE ")] != [f"MATERIAL_COMPLETE {n}" for n in sequence] or
         [s for s in log.splitlines() if s.startswith("PIPELINE_BLUR ")] !=
-            [f"PIPELINE_BLUR 1 {1 if number == 8 else 13}"]):
+            [f"PIPELINE_BLUR {n} {t}" for n,t in zip(sequence,taps,strict=True)]):
         raise ValueError("incomplete shader execution")
     actual = struct.unpack("<12288f", raw.read_bytes())
     expected = struct.unpack("<9216d", (out / (stem + ".f64")).read_bytes())

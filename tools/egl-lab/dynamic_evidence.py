@@ -9,8 +9,9 @@ if not transport["interactive_right_edge_resize_verified"] or transport["outer_f
 lines=(out/"server.log").read_text().splitlines()
 if [s for s in lines if s.startswith("EGL_MATCH ")]!=[f"EGL_MATCH {n} 12288" for n in range(1,9)]:
     raise ValueError("incomplete integrated GLES evidence")
-optical=len(sys.argv)==3 and sys.argv[2]=="egl-optical"
-persistent=len(sys.argv)==3 and sys.argv[2] in ("egl-persistent","egl-optical")
+optical_persistent=len(sys.argv)==3 and sys.argv[2]=="egl-optical-persistent"
+optical=len(sys.argv)==3 and sys.argv[2] in ("egl-optical","egl-optical-persistent")
+persistent=len(sys.argv)==3 and sys.argv[2] in ("egl-persistent","egl-optical","egl-optical-persistent")
 if persistent:
     session=(out/"egl-session.log").read_text().splitlines()
     if len([s for s in session if s.startswith("EGL_LAB_RENDERER ")])!=1 or "llvmpipe" not in "\n".join(session).lower():
@@ -21,6 +22,14 @@ if persistent:
         raise ValueError("unexpected persistent layer sequence")
     if session[-1]!="EGL_LAB_CONTEXT_CLEAN 8 10 8":
         raise ValueError("unexpected persistent retirement counts")
+if optical_persistent:
+    material_log=(out/"optical-session.log").read_text().splitlines()
+    if len([s for s in material_log if s.startswith("MATERIAL_RENDERER ")])!=1 or "llvmpipe" not in "\n".join(material_log).lower():
+        raise ValueError("expected one optical context")
+    if [s for s in material_log if s.startswith("MATERIAL_COMPLETE ")]!=[f"MATERIAL_COMPLETE {n}" for n in range(1,9)]:
+        raise ValueError("missing optical completion")
+    if [s for s in material_log if s.startswith("PIPELINE_BLUR ")]!=[f"PIPELINE_BLUR {n} {1 if n==8 else 13}" for n in range(1,9)] or material_log[-1]!="MATERIAL_SESSION_CLEAN 8":
+        raise ValueError("missing persistent blur/retirement evidence")
 results=[]
 for n in range(1,9):
     data=(out/f"egl-frame-{n}.rgba").read_bytes()
@@ -42,6 +51,6 @@ for n in range(1,9):
     results.append({"frame":n,"pixels":3072,"different_pixels":0,"sha256":hashlib.sha256(data).hexdigest()})
 report={"schema":1,"dynamic_gles_candidate_verified":True,"software_renderer_verified":True,
         "physical_gpu_verified":False,"cpu_oracle_verified":True,"host_capture_verified":True,
-        "fence_wait_verified":True,"live_optical_presentation_verified":optical,"zero_copy_verified":False,"persistent_dynamic_context_verified":persistent,"frames":results}
+        "fence_wait_verified":True,"live_optical_presentation_verified":optical,"persistent_optical_context_verified":optical_persistent,"zero_copy_verified":False,"persistent_dynamic_context_verified":persistent,"frames":results}
 (out/"dynamic-egl-report.json").write_text(json.dumps(report,sort_keys=True)+"\n")
 print(json.dumps(report,sort_keys=True))

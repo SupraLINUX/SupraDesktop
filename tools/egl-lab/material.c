@@ -49,7 +49,11 @@ static const char *fs="#version 300 es\nprecision highp float;precision highp in
     "rgb[c]=mix(orig[c],mix(transmission,reflection[c],fresnel),g.w);}"
     "pixel=vec4(clamp(rgb,0.0,1.0),1.0);}";
 int main(int argc,char **argv){
-    require(argc>=3&&argc<=17&&argc%2==1,"input/output pairs");
+    int session=argc==3&&!strcmp(argv[1],"--session");
+#ifndef SUPRA_INTEGRATED_BLUR
+    require(!session,"session requires integrated blur");
+#endif
+    require(session||(argc>=3&&argc<=17&&argc%2==1),"input/output pairs");
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);EGLint major,minor;
     require(d!=EGL_NO_DISPLAY&&eglInitialize(d,&major,&minor)&&eglBindAPI(EGL_OPENGL_ES_API),"EGL");
     EGLint conf[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_NONE};
@@ -87,8 +91,23 @@ int main(int argc,char **argv){
         require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"blur framebuffer");
     }
 #endif
-    for(int i=1;i<argc;i+=2){
-        FILE *in=fopen(argv[i],"rb");require(in!=NULL,"input");
+    unsigned completed=0;
+    if(session){puts("READY");require(fflush(stdout)==0,"ready");}
+    for(int i=1;session||i<argc;i+=2){
+        char input_path[4096],output_path[4096],line[64],wanted[64];
+        const char *input_name,*output_name;
+        if(session){
+            require(fgets(line,sizeof line,stdin)!=NULL,"session command");
+            if(!strcmp(line,"STOP\n")){require(completed==8,"incomplete session");break;}
+            require(completed<8,"frame bound");
+            int length=snprintf(wanted,sizeof wanted,"FRAME %u\n",completed+1);
+            require(length>0&&(size_t)length<sizeof wanted&&!strcmp(line,wanted),"frame sequence");
+            int a=snprintf(input_path,sizeof input_path,"%s/live-optical-%u.pipeline.bin",argv[2],completed+1);
+            int b=snprintf(output_path,sizeof output_path,"%s/live-optical-%u.f32",argv[2],completed+1);
+            require(a>0&&(size_t)a<sizeof input_path&&b>0&&(size_t)b<sizeof output_path,"path extent");
+            input_name=input_path;output_name=output_path;
+        }else{input_name=argv[i];output_name=argv[i+1];}
+        FILE *in=fopen(input_name,"rb");require(in!=NULL,"input");
         float params[PARAMS],pixels[W*H*4];GLuint sources[3];
 #ifdef SUPRA_INTEGRATED_BLUR
         uint32_t count;float weights[MAX_TAPS],sum=0.0f;
@@ -121,7 +140,7 @@ int main(int argc,char **argv){
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,sources[0]);
         glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,bt[1]);
         glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,sources[2]);
-        fprintf(stderr,"PIPELINE_BLUR %d %u\n",(i+1)/2,count);
+        fprintf(stderr,"PIPELINE_BLUR %u %u\n",completed+1,count);
 #endif
         glUniform4fv(glGetUniformLocation(prog,"profile"),1,params);
         glUniform3fv(glGetUniformLocation(prog,"indices"),1,params+4);
@@ -132,11 +151,14 @@ int main(int argc,char **argv){
         GLenum wait=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ull);
         require(wait==GL_ALREADY_SIGNALED||wait==GL_CONDITION_SATISFIED,"fence wait");glDeleteSync(fence);
         glReadPixels(0,0,W,H,GL_RGBA,GL_FLOAT,pixels);require(glGetError()==GL_NO_ERROR,"readback");
-        FILE *out=fopen(argv[i+1],"wb");require(out!=NULL,"output");
+        FILE *out=fopen(output_name,"wb");require(out!=NULL,"output");
         require(fwrite(pixels,sizeof(float),W*H*4,out)==W*H*4&&fclose(out)==0,"write");
         glDeleteTextures(3,sources);
         for(int t=0;t<3;t++)require(!glIsTexture(sources[t]),"source retirement");
-        fprintf(stderr,"MATERIAL_COMPLETE %d\n",(i+1)/2);
+        completed++;
+        fprintf(stderr,"MATERIAL_COMPLETE %u\n",completed);
+        require(fflush(stderr)==0,"frame log");
+        if(session){printf("DONE %u\n",completed);require(fflush(stdout)==0,"frame reply");}
     }
     glBindFramebuffer(GL_FRAMEBUFFER,0);glBindVertexArray(0);glUseProgram(0);
 #ifdef SUPRA_INTEGRATED_BLUR
@@ -146,5 +168,10 @@ int main(int argc,char **argv){
     glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&temp);glDeleteVertexArrays(1,&vao);glDeleteProgram(prog);
     require(glGetError()==GL_NO_ERROR&&!glIsTexture(temp),"cleanup");
     require(eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)&&eglDestroySurface(d,surf)&&eglDestroyContext(d,ctx)&&eglTerminate(d),"EGL cleanup");
+    if(session){
+        fprintf(stderr,"MATERIAL_SESSION_CLEAN %u\n",completed);
+        require(fflush(stderr)==0,"cleanup log");
+        puts("CLEAN");require(fflush(stdout)==0,"cleanup reply");
+    }
     return 0;
 }
