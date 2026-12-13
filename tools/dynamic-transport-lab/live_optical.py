@@ -6,6 +6,7 @@ The f64 reference is computed before the shader output is encoded/presented.
 import hashlib
 import json
 import math
+import os
 import select
 import struct
 import subprocess
@@ -77,7 +78,21 @@ def render(out, number, worker, reference, session=None):
     subprocess.run([reference, "--egl-live-optical-reference", str(source), str(out), str(number)],
                    check=True, timeout=10)
     raw = out / (stem + ".f32")
-    if session is None:
+    fused=worker=="fused"
+    if fused:
+        # Worker has already completed both stages on the same texture/context.
+        log=(out/"egl-session.log").read_text()
+        sequence=list(range(1,number+1))
+        taps=[1 if n==8 else 13 for n in sequence]
+        if [s for s in log.splitlines() if s.startswith("FUSED_OPTICAL_COMPLETE ")]!=[f"FUSED_OPTICAL_COMPLETE {n} {t}" for n,t in zip(sequence,taps,strict=True)]:
+            raise ValueError("incomplete same-context pipeline")
+        reference_input=(out/(stem+".pipeline.bin")).read_bytes()
+        count=struct.unpack_from("<I",reference_input)[0]
+        header=4+4*count+13*4
+        profile=(Path(os.environ["SUPRA_LAB_FUSED_PROFILE_DIR"])/f"profile-{number}.bin").read_bytes()
+        if profile!=reference_input[:header]+reference_input[header+49152:]:
+            raise ValueError("profile differs from live independent reference")
+    elif session is None:
         result = subprocess.run([worker, str(out / (stem + ".pipeline.bin")), str(raw)],
                                 capture_output=True, check=True, timeout=10)
         log = result.stderr.decode()
@@ -88,7 +103,7 @@ def render(out, number, worker, reference, session=None):
         sequence = list(range(1, number+1))
         taps = [1 if n == 8 else 13 for n in sequence]
     (out / (stem + ".log")).write_text(log)
-    if ("llvmpipe" not in log.lower() or
+    if not fused and ("llvmpipe" not in log.lower() or
         [s for s in log.splitlines() if s.startswith("MATERIAL_COMPLETE ")] != [f"MATERIAL_COMPLETE {n}" for n in sequence] or
         [s for s in log.splitlines() if s.startswith("PIPELINE_BLUR ")] !=
             [f"PIPELINE_BLUR {n} {t}" for n,t in zip(sequence,taps,strict=True)]):
@@ -111,7 +126,7 @@ def render(out, number, worker, reference, session=None):
     if (data == original) != (number == 8):
         raise ValueError("missing optical effect or orphan pane")
     (out / f"optical-frame-{number}.rgba").write_bytes(data)
-    report = {"frame":number,"pixels":3072,"max_linear_error":error,
+    report = {"frame":number,"pixels":3072,"same_context":fused,"max_linear_error":error,
               "max_srgb_code_difference":code_error,"outside_pixels":len(outside),
               "source_sha256":hashlib.sha256(original).hexdigest(),
               "output_sha256":hashlib.sha256(data).hexdigest()}

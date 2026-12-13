@@ -29,25 +29,8 @@ static GLuint texture(const float *pixels){
     require(glGetError()==GL_NO_ERROR,"float texture");return t;
 }
 static const char *vs="#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0,1);}";
-static const char *fs="#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;"
-    "uniform sampler2D original;uniform sampler2D backdrop;uniform sampler2D geometry;"
-    "uniform vec4 profile;uniform vec3 indices,tint,reflection;"
-    "layout(location=0) out vec4 pixel;"
-    "vec3 bilinear(vec2 p){vec2 q=clamp(p,vec2(0),vec2(textureSize(backdrop,0)-ivec2(1)));"
-    "ivec2 a=ivec2(floor(q));ivec2 b=min(a+ivec2(1),textureSize(backdrop,0)-ivec2(1));vec2 t=fract(q);"
-    "return mix(mix(texelFetch(backdrop,a,0).rgb,texelFetch(backdrop,ivec2(b.x,a.y),0).rgb,t.x),"
-    "mix(texelFetch(backdrop,ivec2(a.x,b.y),0).rgb,texelFetch(backdrop,b,0).rgb,t.x),t.y);}"
-    "void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec4 g=texelFetch(geometry,p,0);vec3 orig=texelFetch(original,p,0).rgb;"
-    "if(g.w==0.0){pixel=vec4(orig,1.0);return;}"
-    "float u=-g.x/profile.x;float slope=(u>0.0&&u<1.0)?profile.z*4.0*u*(1.0-u):0.0;"
-    "float nz=inversesqrt(1.0+slope*slope);vec3 rgb;"
-    "for(int c=0;c<3;c++){float index=indices[c];float eta=1.0/index;"
-    "float ct=sqrt(max(0.0,1.0-eta*eta*(1.0-nz*nz)));float co=eta*nz-ct;"
-    "float tz=-eta+co*nz;float shift=index==1.0?0.0:profile.y*co*slope*nz/(-tz);"
-    "float fresnel=0.0;if(index!=1.0){float rs=(nz-index*ct)/(nz+index*ct);float rp=(index*nz-ct)/(index*nz+ct);fresnel=clamp(0.5*(rs*rs+rp*rp),0.0,1.0);}"
-    "float transmission=mix(bilinear(vec2(p)+shift*normalize(g.yz))[c],tint[c],profile.w);"
-    "rgb[c]=mix(orig[c],mix(transmission,reflection[c],fresnel),g.w);}"
-    "pixel=vec4(clamp(rgb,0.0,1.0),1.0);}";
+#include "material_shader.h"
+
 int main(int argc,char **argv){
     int session=argc==3&&!strcmp(argv[1],"--session");
 #ifndef SUPRA_INTEGRATED_BLUR
@@ -67,7 +50,7 @@ int main(int argc,char **argv){
     fprintf(stderr,"MATERIAL_RENDERER %s\n",renderer);
     const char *ext=(const char*)glGetString(GL_EXTENSIONS);
     require(ext&&strstr(ext,"GL_EXT_color_buffer_float"),"FP32 color attachment");
-    GLuint v=shader(GL_VERTEX_SHADER,vs),s=shader(GL_FRAGMENT_SHADER,fs),prog=glCreateProgram();
+    GLuint v=shader(GL_VERTEX_SHADER,vs),s=shader(GL_FRAGMENT_SHADER,material_fs),prog=glCreateProgram();
     glAttachShader(prog,v);glAttachShader(prog,s);glLinkProgram(prog);
     GLint linked=0;glGetProgramiv(prog,GL_LINK_STATUS,&linked);require(linked,"link");
     glDeleteShader(v);glDeleteShader(s);glUseProgram(prog);

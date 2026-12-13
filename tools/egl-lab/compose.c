@@ -44,7 +44,19 @@ static const char *fs="#version 300 es\n"
     "uvec4 raw=texelFetch(source,q,0);uint a=alpha==0?255u:raw.a;"
     "uvec4 s=uvec4(min(raw.bgr,uvec3(a)),a);"
     "result=min(s+(d*(255u-a)+127u)/255u,uvec4(255u));}";
-static uint32_t render(const char *input,const char *output,GLuint prog,const GLuint dst[2],const GLuint fbo[2]){
+#ifdef SUPRA_FUSED_OPTICAL
+#include "fused_optical.h"
+#endif
+static uint32_t render(const char *input,const char *output,GLuint prog,const GLuint dst[2],const GLuint fbo[2],
+                       const char *directory,unsigned frame
+#ifdef SUPRA_FUSED_OPTICAL
+                       ,FusedOptics *optics
+#endif
+                       ){
+#ifndef SUPRA_FUSED_OPTICAL
+    (void)directory;(void)frame;
+#endif
+    glUseProgram(prog);
     FILE *in=fopen(input,"rb");check(in!=NULL,"input");
     check(word(in)==0x314c4753u,"format");uint32_t count=word(in);check(count<=MAX_LAYERS,"layer bound");
     glBindFramebuffer(GL_FRAMEBUFFER,fbo[0]);const GLuint black[]={0,0,0,255};glClearBufferuiv(GL_COLOR,0,black);
@@ -64,6 +76,9 @@ static uint32_t render(const char *input,const char *output,GLuint prog,const GL
         glDeleteTextures(1,&src);check(!glIsTexture(src),"source texture still live");current=1-current;
     }
     check(fgetc(in)==EOF&&!ferror(in)&&fclose(in)==0,"trailing input");
+#ifdef SUPRA_FUSED_OPTICAL
+    fused_draw(optics,dst[current],directory,frame);
+#endif
     GLsync fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);check(fence!=NULL,"fence");
     GLenum waited=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ull);
     check(waited==GL_ALREADY_SIGNALED||waited==GL_CONDITION_SATISFIED,"fence wait");glDeleteSync(fence);
@@ -80,6 +95,9 @@ static uint32_t render(const char *input,const char *output,GLuint prog,const GL
 int main(int argc,char **argv){
     int persistent=argc==3&&strcmp(argv[1],"--session")==0;
     check(persistent||(argc>=3&&argc<=129&&(argc%2)==1),"one to 64 input/output pairs or private session required");
+#ifdef SUPRA_FUSED_OPTICAL
+    check(persistent,"fused mode requires a private session");
+#endif
     EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);check(d!=EGL_NO_DISPLAY,"display");
     EGLint major=0,minor=0;check(eglInitialize(d,&major,&minor),"initialize");
     check(eglBindAPI(EGL_OPENGL_ES_API),"bind API");
@@ -109,6 +127,9 @@ int main(int argc,char **argv){
     const char *extensions=eglQueryString(d,EGL_EXTENSIONS);
     check(extensions!=NULL,"EGL extensions");
     fprintf(stderr,"EGL_LAB_EXTENSIONS %s\n",extensions);
+#ifdef SUPRA_FUSED_OPTICAL
+    FusedOptics optics={0};fused_init(&optics);
+#endif
     unsigned frames=0,layers=0;
     if(persistent){
         puts("READY");check(fflush(stdout)==0,"ready flush");
@@ -122,14 +143,23 @@ int main(int argc,char **argv){
             int a=snprintf(input,sizeof input,"%s/egl-input-%u.bin",argv[2],frames+1);
             int b=snprintf(output,sizeof output,"%s/egl-frame-%u.rgba",argv[2],frames+1);
             check(a>0&&(size_t)a<sizeof input&&b>0&&(size_t)b<sizeof output,"path bound");
-            layers+=render(input,output,prog,dst,fbo);frames++;
+            layers+=render(input,output,prog,dst,fbo,argv[2],frames+1
+#ifdef SUPRA_FUSED_OPTICAL
+                           ,&optics
+#endif
+                           );frames++;
             check(glIsTexture(dst[0])&&glIsTexture(dst[1])&&glIsFramebuffer(fbo[0])&&glIsFramebuffer(fbo[1]),"persistent targets lost");
             printf("DONE %u\n",frames);check(fflush(stdout)==0,"frame flush");
         }
-    }else for(int i=1;i<argc;i+=2){
-        layers+=render(argv[i],argv[i+1],prog,dst,fbo);frames++;
+    }
+#ifndef SUPRA_FUSED_OPTICAL
+    else for(int i=1;i<argc;i+=2){
+        layers+=render(argv[i],argv[i+1],prog,dst,fbo,NULL,frames+1);frames++;
         check(glIsTexture(dst[0])&&glIsTexture(dst[1])&&glIsFramebuffer(fbo[0])&&glIsFramebuffer(fbo[1]),"persistent targets lost");
     }
+#else
+    check(frames==8,"fused frame count");fused_retire(&optics);
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER,0);glBindVertexArray(0);glUseProgram(0);
     glDeleteFramebuffers(2,fbo);glDeleteTextures(2,dst);glDeleteVertexArrays(1,&vao);glDeleteProgram(prog);
     check(!glIsFramebuffer(fbo[0])&&!glIsFramebuffer(fbo[1])&&!glIsTexture(dst[0])&&!glIsTexture(dst[1])&&

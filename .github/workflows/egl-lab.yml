@@ -259,3 +259,24 @@ jobs:
           name: egl-persistent-live-optical
           path: evidence/
           retention-days: 7
+
+  fused-live-optical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install private API and transport tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl-dev libgles-dev libgl1-mesa-dri libegl-mesa0 pkg-config libwayland-dev wayland-protocols weston python3-pil xvfb xdotool libxkbcommon-dev
+          rustup toolchain install 1.88.0 --profile minimal
+      - name: Compose and apply optical shaders in one persistent context
+        run: bash tools/dynamic-transport-lab/build.sh evidence egl-optical-fused
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egl-fused-live-optical
+          path: evidence/
+          retention-days: 7
